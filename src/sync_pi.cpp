@@ -894,6 +894,13 @@ void sync_pi::OnTick() {
     if (show) ShowPreferencesDialog(GetOCPNCanvasWindow());
   }
 
+  // A chart at rest is not redrawn by the host; a client that waits for a
+  // picture (it just connected, or the last one is old) gets one drawn.
+  if (m_ticks % (1000 / kTickMs) == 0 && m_gateway_open && m_gateway_chart &&
+      WallMs() - m_chart_sent >= 5000 && sc_gateway_wants(m_core, "chart") &&
+      GetCanvasCount() > 0)
+    RequestRefresh(GetCanvasByIndex(0));
+
   if (m_ticks % 2 == 0 && m_view_dirty) SendView();
   if (m_ticks % (1000 / kTickMs) == 0) PollDisplay();
   if (m_objects_ready && m_sync_objects && m_ticks % (2000 / kTickMs) == 0)
