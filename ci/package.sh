@@ -25,10 +25,11 @@ cmake --build "$build"
 
 rm -rf "dist/$name" && mkdir -p dist
 cmake --install "$build" --prefix "$PWD/dist/$name" >/dev/null
-find "dist/$name" \( -name '*.so' -o -name '*.dylib' \) -exec strip -x {} \;
+# STRIP (environment): the strip of the toolchain, when building for another system.
+find "dist/$name" \( -name '*.so' -o -name '*.dylib' \) -exec ${STRIP:-strip} -x {} \;
 # Stripping drops the ad-hoc signature the linker made; without one macOS on
 # Apple silicon refuses to load the library.
-if [ "$(uname)" = Darwin ]; then
+if [ "$(uname)" = Darwin ] && [ -z "${STRIP:-}" ]; then
   find "dist/$name" -name '*.dylib' -exec codesign --force --sign - {} \;
 fi
 
