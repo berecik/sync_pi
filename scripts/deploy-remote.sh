@@ -19,7 +19,7 @@ ssh -o ServerAliveInterval=15 "$REMOTE_HOST" "
   cd \$HOME/$REMOTE_DIR
   (cd core && cargo test 2>&1 | grep -E '^test result|FAILED|^error' ; cargo test >/dev/null 2>&1)
   cmake -S . -B build >/dev/null
-  cmake --build build | tail -1
+  cmake --build build > build/build.log 2>&1 || { tail -30 build/build.log; exit 1; }
   [ -z '${REMOTE_UNIT:-}' ] || systemctl --user stop '${REMOTE_UNIT:-}'
   # Backups are not overwritten: the first one of a day is the one to keep.
   mkdir -p \$HOME/$REMOTE_DIR.backups

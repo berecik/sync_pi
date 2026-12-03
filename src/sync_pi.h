@@ -124,6 +124,7 @@ private:
   void OpenGateway();
   bool ChartWanted(const PlugIn_ViewPort* vp, int canvas, int priority);
   void SendChart(const PlugIn_ViewPort& vp, wxImage image);
+  void GrabChart();
   std::string ChartFiles() const;
 
   wxBitmap m_bitmap;
@@ -190,6 +191,10 @@ private:
   int64_t m_chart_sent = 0;       // when the last picture went out
   View m_chart_view;              // ... and of which view
   int m_chart_width = 0;
+  int64_t m_chart_logged = 0;     // debug: when the overlay call was last logged
+  int64_t m_overlay_seen = 0;     // when the host last called for overlays
+  bool m_have_viewport = false;
+  PlugIn_ViewPort m_viewport;     // what the host shows now
 
   // view
   bool m_have_view = false;

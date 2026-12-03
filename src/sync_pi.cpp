@@ -898,8 +898,11 @@ void sync_pi::OnTick() {
   // picture (it just connected, or the last one is old) gets one drawn.
   if (m_ticks % (1000 / kTickMs) == 0 && m_gateway_open && m_gateway_chart &&
       WallMs() - m_chart_sent >= 5000 && sc_gateway_wants(m_core, "chart") &&
-      GetCanvasCount() > 0)
+      GetCanvasCount() > 0) {
+    if (m_debug) wxLogMessage("sync_pi: asking the host to draw its chart");
     RequestRefresh(GetCanvasByIndex(0));
+  }
+  if (m_ticks % (1000 / kTickMs) == 10) GrabChart();
 
   if (m_ticks % 2 == 0 && m_view_dirty) SendView();
   if (m_ticks % (1000 / kTickMs) == 0) PollDisplay();
@@ -1173,6 +1176,9 @@ void sync_pi::SendChart(const PlugIn_ViewPort& vp, wxImage image) {
   image.SetOption(wxIMAGE_OPTION_QUALITY, 70);
   wxMemoryOutputStream out;
   if (!image.SaveFile(out, wxBITMAP_TYPE_JPEG)) return;
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture %dx%d, %d bytes", image.GetWidth(),
+                 image.GetHeight(), int(out.GetSize()));
   std::vector<uint8_t> jpeg(out.GetSize());
   out.CopyTo(jpeg.data(), jpeg.size());
   sc_gateway_chart(m_core, vp.clat, vp.clon, vp.view_scale_ppm,
@@ -1187,19 +1193,51 @@ void sync_pi::SendChart(const PlugIn_ViewPort& vp, wxImage image) {
   m_chart_width = vp.pix_width;
 }
 
+// Where the host does not call for overlays while it draws (seen without
+// OpenGL), the chart window is copied as it stands on the screen: the same
+// picture with the ship, targets and controls on it.
+void sync_pi::GrabChart() {
+  if (WallMs() - m_overlay_seen < 3000 || !m_have_viewport) return;
+  if (!ChartWanted(&m_viewport, 0, OVERLAY_LEGACY) || GetCanvasCount() < 1) return;
+  wxWindow* canvas = GetCanvasByIndex(0);
+  wxSize size = canvas ? canvas->GetClientSize() : wxSize();
+  if (size.x <= 0 || size.y <= 0) return;
+  wxBitmap bitmap(size.x, size.y);
+  wxMemoryDC memory(bitmap);
+  wxClientDC window(canvas);
+  bool copied = memory.Blit(0, 0, size.x, size.y, &window, 0, 0);
+  memory.SelectObject(wxNullBitmap);
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture from the window %dx%d: %s", size.x,
+                 size.y, copied ? "copied" : "not copied");
+  if (copied) SendChart(m_viewport, bitmap.ConvertToImage());
+}
+
 bool sync_pi::RenderOverlayMultiCanvas(wxDC& dc, PlugIn_ViewPort* vp,
                                        int canvasIndex, int priority) {
+  m_overlay_seen = WallMs();
+  if (m_debug && WallMs() - m_chart_logged > 2000) {
+    m_chart_logged = WallMs();
+    wxLogMessage("sync_pi: overlay call: priority %d, canvas %d, valid %d, %dx%d, wanted %d",
+                 priority, canvasIndex, vp ? int(vp->bValid) : -1, vp ? vp->pix_width : 0,
+                 vp ? vp->pix_height : 0,
+                 m_core ? sc_gateway_wants(m_core, "chart") : -1);
+  }
   if (!ChartWanted(vp, canvasIndex, priority)) return false;
   wxBitmap bitmap(vp->pix_width, vp->pix_height);
   wxMemoryDC memory(bitmap);
   bool copied = memory.Blit(0, 0, vp->pix_width, vp->pix_height, &dc, 0, 0);
   memory.SelectObject(wxNullBitmap);
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture from the device context %dx%d: %s",
+                 vp->pix_width, vp->pix_height, copied ? "copied" : "not copied");
   if (copied) SendChart(*vp, bitmap.ConvertToImage());
   return false;  // nothing of ours is drawn
 }
 
 bool sync_pi::RenderGLOverlayMultiCanvas(wxGLContext*, PlugIn_ViewPort* vp,
                                          int canvasIndex, int priority) {
+  m_overlay_seen = WallMs();
   if (!ChartWanted(vp, canvasIndex, priority)) return false;
   GLint box[4] = {0, 0, 0, 0};
   glGetIntegerv(GL_VIEWPORT, box);
@@ -1293,6 +1331,8 @@ void sync_pi::PumpTunnels() {
 
 void sync_pi::SetCurrentViewPort(PlugIn_ViewPort& vp) {
   if (!vp.bValid || vp.view_scale_ppm <= 0) return;
+  m_viewport = vp;
+  m_have_viewport = true;
   View now;
   now.lat = vp.clat;
   now.lon = vp.clon;
