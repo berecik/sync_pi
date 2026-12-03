@@ -11,6 +11,8 @@
 
 pub mod bus;
 pub mod clock;
+#[cfg(feature = "gateway")]
+pub mod gateway;
 pub mod state;
 pub mod transport;
 
@@ -38,6 +40,9 @@ const PATH_MS: u64 = 20_000;
 /// events both heard, the last of them this recently.
 const SAME_BUS_HITS: u32 = 3;
 const SAME_BUS_MS: u64 = 60_000;
+/// Clients are told who is reachable this often.
+#[cfg(feature = "gateway")]
+const CLIENT_NODES_MS: u64 = 5_000;
 /// How many passed-on messages are remembered, to know them when they come
 /// back (a few seconds' worth on a busy network).
 const FORWARDED: usize = 512;
@@ -129,6 +134,10 @@ pub struct Node {
     transports: Vec<Box<dyn Transport>>,
     /// The application's side of the transports that are tunnels.
     tunnels: Vec<TunnelPort>,
+    #[cfg(feature = "gateway")]
+    gateway: Option<gateway::Gateway>,
+    #[cfg(feature = "gateway")]
+    nodes_told_at: u64,
     dedup: Box<Dedup<2048>>,
     /// (origin, seq, hops) of what this node passed on lately. Multicast and
     /// Zenoh hand a node its own transmissions back; taken for arrivals they
@@ -140,6 +149,8 @@ pub struct Node {
     peers: HashMap<u64, Peer>,
     events: VecDeque<Event>,
     last_view: Option<proto::View>,
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))]
+    last_display: Option<proto::Display>,
     /// A node appeared: tell it where we look and what we hold.
     greet: bool,
     beacon_at: u64,
@@ -161,6 +172,10 @@ impl Node {
             clock,
             transports: Vec::new(),
             tunnels: Vec::new(),
+            #[cfg(feature = "gateway")]
+            gateway: None,
+            #[cfg(feature = "gateway")]
+            nodes_told_at: 0,
             dedup: Box::new(Dedup::new()),
             forwarded: VecDeque::new(),
             store,
@@ -169,6 +184,7 @@ impl Node {
             peers: HashMap::new(),
             events: VecDeque::new(),
             last_view: None,
+            last_display: None,
             greet: false,
             beacon_at: 0,
             digest_at: 0,
@@ -244,6 +260,8 @@ impl Node {
     pub fn publish_view(&mut self, view: proto::View) {
         self.last_view = Some(view);
         self.send_view(view);
+        #[cfg(feature = "gateway")]
+        self.tell_clients("view", |_| tell::view(&view));
     }
 
     fn send_view(&mut self, view: proto::View) {
@@ -258,6 +276,9 @@ impl Node {
         if display.encode(&mut buf).is_ok() {
             self.send(Kind::Display, buf.to_vec());
         }
+        self.last_display = Some(display);
+        #[cfg(feature = "gateway")]
+        self.tell_clients("display", |_| tell::display(&display));
     }
 
     // -------------------------------------------------------------- NMEA
@@ -290,6 +311,8 @@ impl Node {
         if message.encode(&mut payload).is_ok() {
             self.send(Kind::Nmea0183, payload);
         }
+        #[cfg(feature = "gateway")]
+        self.tell_clients("nmea0183", |_| tell::nmea0183(None, sentence));
         true
     }
 
@@ -310,6 +333,8 @@ impl Node {
         if message.encode(&mut payload).is_ok() {
             self.send(Kind::Nmea2000, payload);
         }
+        #[cfg(feature = "gateway")]
+        self.tell_clients("nmea2000", |_| tell::nmea2000(None, &message));
         true
     }
 
@@ -411,6 +436,8 @@ impl Node {
         let now = self.clock.wall_ms();
         for guid in self.store.scan_end(now) {
             self.send_object(&guid);
+            #[cfg(feature = "gateway")]
+            self.tell_clients("object", |node| tell::object(&guid, node.store.get(&guid)));
         }
         let waiting: Vec<String> =
             self.pending.iter().filter(|(_, p)| p.deferred).map(|(guid, _)| guid.clone()).collect();
@@ -428,6 +455,8 @@ impl Node {
         let Some(pending) = self.pending.remove(guid) else { return };
         let body = if pending.deleted { None } else { Some(local_body.unwrap_or(&pending.body).to_vec()) };
         self.store.applied(guid, pending.kind, pending.mtime, pending.deleted, pending.temporary, body);
+        #[cfg(feature = "gateway")]
+        self.tell_clients("object", |node| tell::object(guid, node.store.get(guid)));
     }
 
     /// The application cannot carry out the change now (the route is being
@@ -549,12 +578,17 @@ impl Node {
                         // What we would tell a newcomer is where everybody looks now.
                         self.last_view = Some(view);
                         self.events.push_back(Event::View(view));
+                        #[cfg(feature = "gateway")]
+                        self.tell_clients("view", |_| tell::view(&view));
                     }
                 }
             }
             Some(Kind::Display) => {
                 if let Ok(display) = proto::Display::decode(&payload) {
+                    self.last_display = Some(display);
                     self.events.push_back(Event::Display(display));
+                    #[cfg(feature = "gateway")]
+                    self.tell_clients("display", |_| tell::display(&display));
                 }
             }
             Some(Kind::Object) => self.handle_object(&payload),
@@ -586,6 +620,8 @@ impl Node {
                 }
                 let window = if proto::nmea0183_is_ais(sentence) { bus::AIS_WINDOW_MS } else { bus::WINDOW_MS };
                 if self.arrived(origin, proto::nmea0183_key(sentence), window) {
+                    #[cfg(feature = "gateway")]
+                    self.tell_clients("nmea0183", |node| tell::nmea0183(Some(node.origin_label(origin)), sentence));
                     self.events.push_back(Event::Nmea0183 { origin, bus: message.bus, sentence: sentence.to_vec() });
                 }
             }
@@ -595,6 +631,8 @@ impl Node {
                     return;
                 }
                 if self.arrived(origin, proto::nmea2000_key(m.pgn, m.source, m.data), bus::WINDOW_MS) {
+                    #[cfg(feature = "gateway")]
+                    self.tell_clients("nmea2000", |node| tell::nmea2000(Some(node.origin_label(origin)), &m));
                     self.events.push_back(Event::Nmea2000 {
                         origin,
                         bus: m.bus,
@@ -678,6 +716,93 @@ impl Node {
             let _ = self.store.save();
         }
         self.peers.retain(|_, peer| now.saturating_sub(peer.seen) < 3 * ALIVE_MS);
+        self.serve_clients(now);
+    }
+
+    // ---------------------------------------------------------- clients
+
+    /// Opens the gateway for client applications; returns its port.
+    #[cfg(feature = "gateway")]
+    pub fn open_gateway(&mut self, cfg: gateway::GatewayConfig) -> std::io::Result<u16> {
+        let gateway = gateway::Gateway::open(cfg, &self.cfg.name)?;
+        let port = gateway.port();
+        self.gateway = Some(gateway);
+        Ok(port)
+    }
+
+    /// The MBTiles files the gateway serves as chart tiles from now on.
+    #[cfg(feature = "gateway")]
+    pub fn gateway_charts(&mut self, paths: &[PathBuf]) {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.set_tiles(paths);
+        }
+    }
+
+    /// One line about the gateway for the log; empty without one.
+    #[cfg(feature = "gateway")]
+    pub fn gateway_status(&self) -> String {
+        self.gateway.as_ref().map(gateway::Gateway::describe).unwrap_or_default()
+    }
+
+    /// Sends a message to the clients, if any wants its kind.
+    #[cfg(feature = "gateway")]
+    fn tell_clients(&mut self, kind: &str, message: impl FnOnce(&Node) -> serde_json::Value) {
+        if self.gateway.as_ref().is_some_and(|gateway| gateway.wanted(kind)) {
+            let message = message(self);
+            if let Some(gateway) = &mut self.gateway {
+                gateway.emit(&message);
+            }
+        }
+    }
+
+    #[cfg(not(feature = "gateway"))]
+    fn serve_clients(&mut self, _now: u64) {}
+
+    #[cfg(feature = "gateway")]
+    fn serve_clients(&mut self, now: u64) {
+        let Some(mut gateway) = self.gateway.take() else { return };
+        let commands = gateway.poll(&*self);
+        self.gateway = Some(gateway);
+        for command in commands {
+            self.obey(command);
+        }
+        if now.saturating_sub(self.nodes_told_at) >= CLIENT_NODES_MS {
+            self.nodes_told_at = now;
+            #[cfg(feature = "gateway")]
+            self.tell_clients("nodes", gateway::Source::nodes);
+        }
+    }
+
+    /// A client with the control token asked for this. It is carried out
+    /// like the same change arriving from another node, and passed on.
+    #[cfg(feature = "gateway")]
+    fn obey(&mut self, command: gateway::Command) {
+        match command {
+            gateway::Command::View(view) => {
+                self.publish_view(view);
+                self.events.push_back(Event::View(view));
+            }
+            gateway::Command::Display(display) => {
+                self.publish_display(display);
+                self.events.push_back(Event::Display(display));
+            }
+            gateway::Command::Object { kind, guid, body, deleted } => {
+                let flags = if deleted { proto::OBJ_DELETED } else { 0 };
+                let head = proto::ObjectHead { obj_kind: kind, flags, mtime: self.clock.wall_ms(), guid: &guid };
+                let mut payload = vec![0u8; guid.len() + 16 + body.len()];
+                let Ok(len) = head.encode(&mut payload) else { return };
+                payload.truncate(len);
+                payload.extend_from_slice(&body);
+                self.handle_object(&payload);
+                self.send(Kind::Object, payload);
+            }
+        }
+    }
+
+    /// How clients are told where data came from.
+    #[cfg(feature = "gateway")]
+    fn origin_label(&self, origin: u64) -> String {
+        self.node_name(origin).map(str::to_string).unwrap_or_else(|| format!("{origin:016x}"))
     }
 
     /// Writes the object state now (call before shutting down).
@@ -754,5 +879,84 @@ fn random_id() -> u64 {
         1
     } else {
         id
+    }
+}
+
+/// The node's events as the JSON messages clients get.
+#[cfg(feature = "gateway")]
+mod tell {
+    use serde_json::{json, Value};
+
+    use super::{proto, state};
+
+    pub fn view(view: &proto::View) -> Value {
+        json!({ "t": "view", "lat": view.lat, "lon": view.lon, "ppm": view.ppm, "rot": view.rot })
+    }
+
+    pub fn display(display: &proto::Display) -> Value {
+        json!({ "t": "display", "flags": display.flags, "category": display.category })
+    }
+
+    /// `from`: the node that heard it; `None` for this node's own instruments.
+    pub fn nmea0183(from: Option<String>, sentence: &[u8]) -> Value {
+        json!({ "t": "nmea0183", "from": from, "s": String::from_utf8_lossy(sentence) })
+    }
+
+    pub fn nmea2000(from: Option<String>, m: &proto::Nmea2000) -> Value {
+        let data: String = m.data.iter().map(|byte| format!("{byte:02x}")).collect();
+        json!({ "t": "nmea2000", "from": from, "pgn": m.pgn, "src": m.source, "dst": m.destination, "prio": m.priority, "data": data })
+    }
+
+    pub fn object(guid: &str, entry: Option<&state::Entry>) -> Value {
+        let Some(entry) = entry else { return json!({ "t": "object", "guid": guid, "deleted": true }) };
+        // Bodies are JSON as the application writes them; pass them as such.
+        let body = entry.body.as_deref().and_then(|body| serde_json::from_slice::<Value>(body).ok());
+        json!({
+            "t": "object",
+            "kind": (entry.kind as char).to_string(),
+            "guid": guid,
+            "deleted": entry.deleted,
+            "temporary": entry.temporary,
+            "mtime": entry.mtime,
+            "body": body,
+        })
+    }
+}
+
+#[cfg(feature = "gateway")]
+impl gateway::Source for Node {
+    fn hello(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.cfg.name,
+            "id": format!("{:016x}", self.id),
+            "version": format!("{}.{}", self.cfg.version >> 8, self.cfg.version & 0xff),
+        })
+    }
+
+    fn nodes(&self) -> serde_json::Value {
+        let nodes: Vec<serde_json::Value> = self
+            .nodes()
+            .into_iter()
+            .map(|n| {
+                serde_json::json!({
+                    "name": n.name,
+                    "id": format!("{:016x}", n.id),
+                    "version": format!("{}.{}", n.version >> 8, n.version & 0xff),
+                    "age": n.age_s,
+                    "paths": n.paths,
+                    "same_bus": n.same_bus,
+                })
+            })
+            .collect();
+        serde_json::json!({ "t": "nodes", "nodes": nodes })
+    }
+
+    fn state(&self) -> Vec<serde_json::Value> {
+        let mut list: Vec<serde_json::Value> = Vec::new();
+        list.extend(self.last_view.as_ref().map(tell::view));
+        list.extend(self.last_display.as_ref().map(tell::display));
+        // Deletions are news only while a client is connected.
+        list.extend(self.store.iter().filter(|(_, entry)| !entry.deleted).map(|(guid, entry)| tell::object(guid, Some(entry))));
+        list
     }
 }

@@ -2,6 +2,7 @@
 use std::ffi::{c_char, c_int, CStr, CString};
 
 use sync_node::clock::SystemClock;
+use sync_node::gateway::GatewayConfig;
 use sync_node::transport::tunnel::{Link, TunnelConfig};
 use sync_node::transport::udp::{UdpConfig, UdpMulticast};
 use sync_node::transport::zenoh::{ZenohConfig, ZenohTransport};
@@ -400,6 +401,57 @@ pub unsafe extern "C" fn sc_tunnel_next(node: *mut ScNode, tunnel: c_int, out: *
 pub unsafe extern "C" fn sc_tunnel_status(node: *mut ScNode) -> *const c_char {
     let Some(n) = node.as_mut() else { return c"".as_ptr() };
     let value = n.node.tunnel_status();
+    keep(&mut n.text, value)
+}
+
+#[repr(C)]
+pub struct ScGateway {
+    port: u16,
+    local_only: u8,
+    control_token: *const c_char,
+    read_token: *const c_char,
+    tiles: *const c_char,
+    announce: u8,
+}
+
+/// # Safety
+/// `node` is NULL or came from `sc_open`; `config` points to an `sc_gateway`.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_open(node: *mut ScNode, config: *const ScGateway) -> c_int {
+    let (Some(n), Some(c)) = (node.as_mut(), config.as_ref()) else { return 0 };
+    let cfg = GatewayConfig {
+        port: c.port,
+        bind: (c.local_only != 0).then_some(std::net::Ipv4Addr::LOCALHOST.into()),
+        control_token: text(c.control_token).unwrap_or_default(),
+        read_token: text(c.read_token).unwrap_or_default(),
+        tiles: text(c.tiles).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect(),
+        announce: c.announce != 0,
+    };
+    match n.node.open_gateway(cfg) {
+        Ok(port) => c_int::from(port),
+        Err(e) => {
+            n.problems.push(format!("gateway unavailable: {e}"));
+            0
+        }
+    }
+}
+
+/// # Safety
+/// `node` is NULL or came from `sc_open`; `tiles` is NULL or a string.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_charts(node: *mut ScNode, tiles: *const c_char) {
+    if let Some(n) = node.as_mut() {
+        let paths: Vec<std::path::PathBuf> = text(tiles).unwrap_or_default().lines().filter(|line| !line.is_empty()).map(Into::into).collect();
+        n.node.gateway_charts(&paths);
+    }
+}
+
+/// # Safety
+/// `node` is NULL or came from `sc_open`.
+#[no_mangle]
+pub unsafe extern "C" fn sc_gateway_status(node: *mut ScNode) -> *const c_char {
+    let Some(n) = node.as_mut() else { return c"".as_ptr() };
+    let value = n.node.gateway_status();
     keep(&mut n.text, value)
 }
 

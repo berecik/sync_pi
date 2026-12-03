@@ -8,6 +8,8 @@
 //  - NMEA:     what this instance receives (NMEA 0183, AIS, chosen NMEA 2000
 //              PGNs) is shared with the others, and what they receive is fed
 //              into this instance's input: a virtual bus across all nodes
+//  - clients:  a gateway (WebSocket, HTTP, chart tiles, a web page) for
+//              applications that are not nodes
 //  - tunnels:  nodes with no network between them talk through the instrument
 //              bus they share (a proprietary NMEA 2000 PGN, a proprietary
 //              NMEA 0183 sentence) over the host's own data connections
@@ -110,6 +112,8 @@ private:
   void OnTunnelN2k(ObservedEvt& ev);
   void FindDrivers();
   void PumpTunnels();
+  void OpenGateway();
+  std::string ChartFiles() const;
 
   wxBitmap m_bitmap;
   SyncTimer m_timer;
@@ -162,6 +166,15 @@ private:
   std::vector<std::string> m_0183_drivers;
   int64_t m_drivers_sought = 0;
   std::string m_tunnels_logged;
+
+  // gateway for client applications (browser, phone)
+  bool m_gateway = false;
+  int m_gateway_port = 27690;
+  wxString m_gateway_token;       // control; generated when first enabled
+  wxString m_gateway_read_token;  // empty: anybody on the network may watch
+  bool m_gateway_announce = true; // DNS-SD
+  int m_gateway_open = 0;         // port in use, 0: closed
+  std::string m_gateway_charts;   // MBTiles files being served
 
   // view
   bool m_have_view = false;

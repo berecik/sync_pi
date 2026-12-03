@@ -4,12 +4,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <random>
 
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <arpa/inet.h>
 
 #include <wx/checklst.h>
+#include <wx/dir.h>
 #include <wx/fileconf.h>
 #include <wx/filename.h>
 #include <wx/notebook.h>
@@ -341,6 +343,12 @@ void sync_pi::LoadConfig() {
   conf->Read("NmeaExclude", &m_nmea_exclude, "WMHVD");
   conf->Read("Debug", &m_debug, false);
   conf->Read("NmeaRate", &m_nmea_rate, 300);
+  conf->Read("Gateway", &m_gateway, false);
+  conf->Read("GatewayPort", &m_gateway_port, 27690);
+  conf->Read("GatewayToken", &m_gateway_token, "");
+  conf->Read("GatewayReadToken", &m_gateway_read_token, "");
+  conf->Read("GatewayAnnounce", &m_gateway_announce, true);
+  m_gateway_port = std::clamp(m_gateway_port, 1, 65535);
   conf->Read("TunnelN2k", &m_tunnel_n2k, 1);
   conf->Read("TunnelN2kPgn", &m_tunnel_n2k_pgn, 130816);
   conf->Read("TunnelN2kRate", &m_tunnel_n2k_rate, 400);
@@ -381,6 +389,11 @@ void sync_pi::SaveConfig() {
   conf->Write("N2kPgns", m_n2k_pgns);
   conf->Write("NmeaExclude", m_nmea_exclude);
   conf->Write("NmeaRate", m_nmea_rate);
+  conf->Write("Gateway", m_gateway);
+  conf->Write("GatewayPort", m_gateway_port);
+  conf->Write("GatewayToken", m_gateway_token);
+  conf->Write("GatewayReadToken", m_gateway_read_token);
+  conf->Write("GatewayAnnounce", m_gateway_announce);
   conf->Write("TunnelN2k", m_tunnel_n2k);
   conf->Write("TunnelN2kPgn", m_tunnel_n2k_pgn);
   conf->Write("TunnelN2kRate", m_tunnel_n2k_rate);
@@ -437,9 +450,58 @@ void sync_pi::OpenCore() {
   m_0183_drivers.clear();
   m_drivers_sought = 0;
   m_tunnels_logged.clear();
+  OpenGateway();
   wxLogMessage("sync_pi %d.%d: node %016llx \"%s\": %s", SYNC_PI_VERSION_MAJOR,
                SYNC_PI_VERSION_MINOR, (unsigned long long)sc_id(m_core),
                m_node_name, sc_describe(m_core));
+}
+
+// The MBTiles charts in the host's chart directories (two levels deep),
+// one path per line: what the gateway serves as tiles.
+std::string sync_pi::ChartFiles() const {
+  std::string charts;
+  for (const wxString& dir : GetChartDBDirArrayString()) {
+    wxArrayString found;
+    if (wxFileName(dir).GetExt().Lower() == "mbtiles") found.Add(dir);
+    if (wxDir::Exists(dir)) {
+      wxDir::GetAllFiles(dir, &found, "*.mbtiles", wxDIR_FILES);
+      wxDir top(dir);
+      wxString name;
+      for (bool more = top.GetFirst(&name, "", wxDIR_DIRS); more;
+           more = top.GetNext(&name))
+        wxDir::GetAllFiles(wxFileName(dir, name).GetFullPath(), &found,
+                           "*.mbtiles", wxDIR_FILES);
+    }
+    for (const wxString& file : found) charts += Utf8(file) + "\n";
+  }
+  return charts;
+}
+
+void sync_pi::OpenGateway() {
+  m_gateway_open = 0;
+  if (!m_gateway) return;
+  if (m_gateway_token.IsEmpty()) {
+    // First use: without a control token nobody could steer.
+    std::random_device random;
+    for (int i = 0; i < 4; i++)
+      m_gateway_token += wxString::Format("%08x", unsigned(random()));
+    SaveConfig();
+  }
+  m_gateway_charts = ChartFiles();
+  std::string control = Utf8(m_gateway_token);
+  std::string read = Utf8(m_gateway_read_token);
+  sc_gateway cfg;
+  memset(&cfg, 0, sizeof cfg);
+  cfg.port = uint16_t(m_gateway_port);
+  cfg.control_token = control.c_str();
+  cfg.read_token = read.c_str();
+  cfg.tiles = m_gateway_charts.c_str();
+  cfg.announce = m_gateway_announce;
+  m_gateway_open = sc_gateway_open(m_core, &cfg);
+  if (m_gateway_open)
+    wxLogMessage("sync_pi: %s", sc_gateway_status(m_core));
+  else
+    wxLogMessage("sync_pi: gateway not opened: %s", sc_describe(m_core));
 }
 
 void sync_pi::CloseCore() {
@@ -479,6 +541,8 @@ wxString sync_pi::NodesText() {
     text = _("No other nodes heard yet.") + "\n";
   else
     text += _("NMEA: ") + Wx(sc_bus_status(m_core)) + "\n";
+  wxString clients = Wx(sc_gateway_status(m_core));
+  if (!clients.IsEmpty()) text += clients + "\n";
   wxString tunnels = Wx(sc_tunnel_status(m_core));
   if (!tunnels.IsEmpty()) {
     tunnels.Replace("; ", "\n");
@@ -637,6 +701,34 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
       m_tunnel_nmea);
   top->AddSpacer(8);
 
+  tab(_("Clients"));
+  auto* gateway = check(
+      _("Let browsers and phones connect to this node (client gateway)"),
+      m_gateway);
+  auto* gateway_grid = grid_of();
+  auto* gateway_port = field(gateway_grid, _("TCP port"),
+                             wxString::Format("%d", m_gateway_port));
+  auto* gateway_token = field(
+      gateway_grid, _("Control token (needed to steer)"), m_gateway_token);
+  auto* gateway_read = field(
+      gateway_grid, _("Viewing token (empty: anybody may watch)"),
+      m_gateway_read_token);
+  auto* announce = check(_("Announce on the local networks (DNS-SD)"),
+                         m_gateway_announce);
+  // Where to point a browser, one line per address of this host.
+  wxString addresses;
+  if (m_gateway_open) {
+    for (const auto& iface : ListInterfaces())
+      addresses += wxString::Format("http://%s:%d/?token=%s\n", Wx(iface.second),
+                                    m_gateway_open, m_gateway_token);
+  } else {
+    addresses = m_gateway ? _("The gateway could not be opened; see the log.")
+                          : _("Not running.");
+  }
+  auto* where = new wxTextCtrl(page, wxID_ANY, addresses, wxDefaultPosition,
+                               wxSize(-1, 110), wxTE_MULTILINE | wxTE_READONLY);
+  top->Add(where, 1, wxEXPAND | wxALL, 8);
+
   top = outer;
   top->Add(new wxStaticText(&dlg, wxID_ANY, _("Nodes heard")), 0,
            wxLEFT | wxRIGHT, 8);
@@ -656,7 +748,7 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
     long shown = 0;
     if (wxFileConfig* conf = GetOCPNConfigObject())
       conf->Read("/PlugIns/Sync/DebugPrefsTab", &shown, 0);
-    book->SetSelection(size_t(std::clamp(shown, 0L, 2L)));
+    book->SetSelection(size_t(std::clamp(shown, 0L, 3L)));
   }
 
   int result = dlg.ShowModal();
@@ -678,7 +770,10 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
                             m_node_name, m_forward, m_udp, m_group, m_port,
                             m_all_ifaces, m_ifaces, m_zenoh, m_namespace,
                             m_connect, m_listen_port, m_tunnel_n2k,
-                            m_tunnel_0183, m_tunnel_nmea);
+                            m_tunnel_0183, m_tunnel_nmea) +
+           wxString::Format("|%d|%d|%s|%s|%d", m_gateway, m_gateway_port,
+                            m_gateway_token, m_gateway_read_token,
+                            m_gateway_announce);
   };
   wxString before = links();
   auto number = [](wxTextCtrl* ctrl, int low, int high, int* value) {
@@ -705,6 +800,11 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   m_tunnel_n2k = std::max(0, tunnel_n2k->GetSelection());
   m_tunnel_0183 = std::max(0, tunnel_0183->GetSelection());
   m_tunnel_nmea = tunnel_nmea->GetValue();
+  m_gateway = gateway->GetValue();
+  number(gateway_port, 1, 65535, &m_gateway_port);
+  m_gateway_token = gateway_token->GetValue().Trim();
+  m_gateway_read_token = gateway_read->GetValue().Trim();
+  m_gateway_announce = announce->GetValue();
 
   m_have_display = false;
   SetToolbarItemState(m_tool_id, m_sync_view);
@@ -747,6 +847,16 @@ void sync_pi::OnTick() {
     }
   }
   PumpTunnels();
+  // The host's chart list changes while it runs (and is not there yet when
+  // the plugin starts with a fresh chart database).
+  if (m_gateway_open && m_ticks % (30000 / kTickMs) == 100) {
+    std::string charts = ChartFiles();
+    if (charts != m_gateway_charts) {
+      m_gateway_charts = charts;
+      sc_gateway_charts(m_core, charts.c_str());
+      wxLogMessage("sync_pi: %s", sc_gateway_status(m_core));
+    }
+  }
   if (m_ticks % (60000 / kTickMs) == 0) {
     std::string bus = sc_bus_status(m_core);
     if (bus != m_bus_logged) {

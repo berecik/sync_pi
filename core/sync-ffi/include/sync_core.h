@@ -133,6 +133,28 @@ size_t sc_tunnel_next(sc_node* node, int tunnel, uint8_t* out, size_t cap);
  * on this node. */
 const char* sc_tunnel_status(sc_node* node);
 
+/* The client gateway: one TCP port with a WebSocket (/ws) carrying the
+ * node's events as JSON, a few HTTP resources, chart tiles and a web page,
+ * for applications that are not nodes (browser, phone). Served from
+ * sc_poll(). */
+typedef struct sc_gateway {
+  uint16_t port;              /* 0: any free port */
+  uint8_t local_only;         /* listen on 127.0.0.1 only */
+  const char* control_token;  /* needed to change anything; NULL or "": nobody can */
+  const char* read_token;     /* needed to read; NULL or "": anybody can */
+  const char* tiles;          /* MBTiles files to serve, one path per line, or NULL */
+  uint8_t announce;           /* announce by DNS-SD as _opencpn-sync._tcp */
+} sc_gateway;
+/* Returns the port, or 0 when it could not be opened (sc_describe() says
+ * why). */
+int sc_gateway_open(sc_node* node, const sc_gateway* config);
+/* The MBTiles files to serve from now on (one path per line), replacing the
+ * previous list; connected clients are told. */
+void sc_gateway_charts(sc_node* node, const char* tiles);
+/* One line about the gateway, "" without one. Valid until the next call on
+ * this node. */
+const char* sc_gateway_status(sc_node* node);
+
 /* Report every object the application currently has, between begin and end. */
 void sc_scan_begin(sc_node* node);
 void sc_scan_object(sc_node* node, uint8_t obj_kind, const char* guid,

@@ -326,10 +326,47 @@ własnych retransmisji po treści bez adresu źródła; bez sprzętu do prób
 (autopilot) zostaje wyłączone. Dla 0183 robi to już sam OpenCPN (multiplekser
 i filtry wyjściowe).
 
-### 6. Bramka klienta
-- WebSocket + HTTP w rdzeniu, token, DNS-SD;
-- strumień zdarzeń, polecenia, lista węzłów, kafelki MBTiles;
-- test: prosta strona web sterująca widokiem i pokazująca pozycję oraz AIS.
+### 6. Bramka klienta — ZROBIONE (2026-12-03)
+
+Wtyczka 0.6. Opis protokołu: `docs/GATEWAY.md`. Co jest:
+- jeden port TCP w rdzeniu (`sync-node/src/gateway/`), obsługiwany z `poll`,
+  bez własnego wątku: WebSocket `/ws` ze zdarzeniami węzła jako JSON, zasoby
+  HTTP (`/api/nodes`, `/api/state`, `/tiles`), wbudowana strona `/`;
+- strumień: widok, przełączniki, obiekty (stan przy połączeniu, potem
+  zmiany), NMEA 0183 i 2000 (własne i z innych węzłów, każde zdarzenie raz),
+  lista węzłów co 5 s, lista zestawów map; klient może wybrać rodzaje;
+- polecenia (tylko z tokenem sterowania): widok, przełączniki, utworzenie,
+  zmiana i usunięcie obiektu. Węzeł wykonuje je tak, jak zmianę z innego
+  węzła, i rozsyła dalej;
+- tokeny: sterowanie wymaga tokenu (bez ustawionego tokenu nikt nie steruje);
+  odczyt jest otwarty, chyba że ustawiono token odczytu;
+- mapy: kafelki z plików MBTiles znalezionych w katalogach map OpenCPN,
+  lista odświeżana co 30 s;
+- ogłaszanie przez DNS-SD jako `_opencpn-sync._tcp`;
+- strona testowa: mapa z kafli i siatki, własna pozycja (RMC/GLL/GGA, PGN
+  129025/129026), cele AIS (VDM 1–3, 18, 19, nazwy z 5 i 24; PGN 129038/9),
+  punkty i trasy, lista węzłów, sterowanie wspólnym widokiem;
+- bramka jest domyślnie wyłączona; włącza się ją w zakładce „Clients”,
+  token sterowania jest generowany przy pierwszym włączeniu.
+
+Sprawdzone: testy rdzenia (9 testów bramki na prawdziwych gniazdach, razem
+68), test C; OpenCPN z wejściem 0183 i bramką + drugi OpenCPN: klient
+WebSocket dostał strumień NMEA, przestawił widok obu instancji i utworzył
+punkt, który trafił do baz obu; bez tokenu to samo polecenie zostało
+zignorowane; kafelki z katalogu map OpenCPN; ogłoszenie widoczne w `dns-sd`;
+strona obejrzana w Chrome bez okna (mapa, punkt, węzły) i jej dekodowanie
+NMEA/AIS uruchomione w Node.
+
+Znane zachowania i braki:
+- brak TLS: token idzie otwartym tekstem, więc tylko w zaufanej sieci albo
+  przez VPN;
+- strona nie była klikana ręcznie w przeglądarce ani na telefonie;
+- mapy S-57/CM93 nie są kaflami, strona pokazuje dla nich tylko siatkę;
+- klient dostaje surowe NMEA i sam je dekoduje; wspólny, zdekodowany stan
+  nawigacyjny (pozycja, cele AIS) w rdzeniu byłby lepszy dla wielu klientów
+  — do rozważenia w etapie 8;
+- przeliczenie skali OpenCPN na poziom powiększenia mapy kaflowej zakłada
+  metry na równiku; zgodność z tym, co widać w OpenCPN, nie była mierzona.
 
 ### 7. Demon i OpenPlotter
 - rdzeń jako program: SocketCAN, port szeregowy, klient Signal K;
