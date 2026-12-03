@@ -366,6 +366,24 @@ void sync_pi::LoadConfig() {
   conf->Read("GatewayReadToken", &m_gateway_read_token, "");
   conf->Read("GatewayAnnounce", &m_gateway_announce, true);
   conf->Read("GatewayChart", &m_gateway_chart, true);
+  // The two views, as "lat lon scale rotation".
+  auto read_view = [conf](const char* key, View* view) {
+    wxString text;
+    conf->Read(key, &text, "");
+    wxArrayString f = wxStringTokenize(text, " ");
+    double v[4] = {0, 0, 0, 0};
+    if (f.size() != 4) return false;
+    for (int i = 0; i < 4; i++)
+      if (!f[i].ToCDouble(&v[i])) return false;
+    if (v[2] <= 0 || std::fabs(v[0]) > 90 || std::fabs(v[1]) > 360) return false;
+    view->lat = v[0];
+    view->lon = v[1];
+    view->ppm = v[2];
+    view->rot = v[3];
+    return true;
+  };
+  m_have_local_view = read_view("LocalView", &m_local_view);
+  m_have_remote_view = read_view("SharedView", &m_remote_view);
   conf->Read("Keys", &m_keys, kDefaultKeys);
   conf->Read("KeyLabels", &m_key_labels, "");
   m_gateway_port = std::clamp(m_gateway_port, 1, 65535);
@@ -415,6 +433,15 @@ void sync_pi::SaveConfig() {
   conf->Write("GatewayReadToken", m_gateway_read_token);
   conf->Write("GatewayAnnounce", m_gateway_announce);
   conf->Write("GatewayChart", m_gateway_chart);
+  auto write_view = [conf](const char* key, bool have, const View& view) {
+    if (have)
+      conf->Write(key, wxString::FromCDouble(view.lat, 7) + " " +
+                           wxString::FromCDouble(view.lon, 7) + " " +
+                           wxString::FromCDouble(view.ppm, 10) + " " +
+                           wxString::FromCDouble(view.rot, 5));
+  };
+  write_view("LocalView", m_have_local_view, m_local_view);
+  write_view("SharedView", m_have_remote_view, m_remote_view);
   conf->Write("Keys", m_keys);
   conf->Write("KeyLabels", m_key_labels);
   conf->Write("TunnelN2k", m_tunnel_n2k);
@@ -546,16 +573,18 @@ void sync_pi::OnToolbarToolCallback(int id) {
   if (id == m_tool_id) SetFollow(!m_sync_view);
 }
 
-// Follow the shared view or look around alone: the toolbar toggle, the
-// hardware switch and a key all end here.
+// Show the shared view or this instance's own: the toolbar toggle, the
+// hardware switch and a key all end here. Each view stays as it was left:
+// switching to the shared one goes where the others are looking now,
+// switching back returns to where this instance looked on its own.
 void sync_pi::SetFollow(bool follow) {
   if (follow == m_sync_view) return;
   m_sync_view = follow;
   SetToolbarItemState(m_tool_id, m_sync_view);
   m_have_display = false;
-  SaveConfig();
-  // Re-joining: go where the others are looking.
   if (m_sync_view && m_have_remote_view) ApplyView(m_remote_view);
+  if (!m_sync_view && m_have_local_view) ApplyView(m_local_view);
+  SaveConfig();
 }
 
 wxString sync_pi::NodesText() {
@@ -1517,6 +1546,11 @@ void sync_pi::SetCurrentViewPort(PlugIn_ViewPort& vp) {
 
   m_view = now;
   m_have_view = true;
+  if (!m_sync_view) {
+    // Looking around alone: this is the instance's own view, nobody else's.
+    m_local_view = now;
+    m_have_local_view = true;
+  }
   // A change we caused by applying a remote view is not ours to announce.
   if (first || !m_sync_view || WallMs() < m_view_quiet_until) return;
   m_view_dirty = true;
@@ -1527,6 +1561,9 @@ void sync_pi::SendView() {
   if (!m_sync_view || !m_have_view) return;
   sc_publish_view(m_core, Finite(m_view.lat), Finite(m_view.lon),
                   Finite(m_view.ppm), float(Finite(m_view.rot)));
+  // What was moved here while following is the shared view now.
+  m_remote_view = m_view;
+  m_have_remote_view = true;
 }
 
 void sync_pi::ApplyView(const View& view) {

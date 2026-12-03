@@ -1,6 +1,9 @@
 // sync_pi: keeps several running OpenCPN instances in step.
 //
-//  - view:     chart centre, zoom and rotation (toolbar toggle "Sync view")
+//  - view:     chart centre, zoom and rotation. Two are kept: the view all
+//              nodes share and this instance's own; the toolbar toggle
+//              "Sync view" switches between them and neither changes the
+//              other
 //  - display:  per-canvas display switches (grid, AIS, tides, ENC text, ...)
 //  - objects:  waypoints and routes, last writer wins, deletions as tombstones
 //              (the measure tool's route is an ordinary route for the plugin
@@ -217,8 +220,13 @@ private:
   bool m_view_dirty = false;
   View m_view;
   int64_t m_view_quiet_until = 0;
-  bool m_have_remote_view = false;  // where the others look, while not following
+  // Two views are kept apart: the one all nodes share and this instance's
+  // own. The toolbar toggle (or a hardware switch) says which one the chart
+  // shows; the other one waits untouched, also across restarts.
+  bool m_have_remote_view = false;  // the shared view, as last told or set here
   View m_remote_view;
+  bool m_have_local_view = false;   // where this instance looked on its own
+  View m_local_view;
 
   // display
   bool m_have_display = false;
