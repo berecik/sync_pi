@@ -42,9 +42,11 @@ OpenCPN 5.12 or later (plugin API 1.20). Using NMEA 2000 data of other
 instances needs OpenCPN 5.14.
 
 Packages exist for macOS (Apple silicon and Intel), the Flatpak OpenCPN on
-x86-64, and Debian 12 / Ubuntu 24.04 on x86-64. Not yet: Windows, arm64
-Linux (Raspberry Pi). A tarball for OpenCPN on Android (arm64) builds, but
-it has never been loaded by OpenCPN there.
+x86-64, and Debian 12 / Ubuntu 24.04 on x86-64. A tarball for OpenCPN on
+Android (arm64) can be built and was run on one tablet (OpenCPN 5.14.2,
+Android 15); there the plugin manager shows "Import plugin..." only with
+`CatalogExpert=1` in `[PlugIns]` of `opencpn.conf`. Not yet: Windows, arm64
+Linux (Raspberry Pi).
 
 ## Installing
 

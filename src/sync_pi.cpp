@@ -16,6 +16,9 @@
 #include <random>
 
 #include <ifaddrs.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <net/if.h>
 #include <arpa/inet.h>
 
@@ -403,6 +406,14 @@ void sync_pi::LoadConfig() {
   m_tunnel_n2k_rate = std::clamp(m_tunnel_n2k_rate, 50, 20000);
   m_tunnel_0183_rate = std::clamp(m_tunnel_0183_rate, 20, 20000);
   m_nmea_rate = std::clamp(m_nmea_rate, 1, 1000000);
+#ifdef __ANDROID__
+  // Every Android device calls itself "localhost": take its model's name.
+  if (m_node_name.IsEmpty() || m_node_name == "localhost") {
+    char model[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.product.model", model);
+    m_node_name = wxString::FromUTF8(model);
+  }
+#endif
   if (m_node_name.IsEmpty()) m_node_name = wxGetHostName().BeforeFirst('.');
 }
 
