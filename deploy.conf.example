@@ -1,0 +1,12 @@
+# Copy to deploy.conf (not committed) and fill in. Read by scripts/deploy-remote.sh.
+
+# ssh destination of the host to build and install on
+REMOTE_HOST=user@host.example
+# where the sources go on that host
+REMOTE_DIR=dev/sync_pi
+# the installed plugin library there, backed up before it is replaced
+REMOTE_PLUGIN=.local/lib/opencpn/libsync_pi.so
+# systemd user unit running OpenCPN there, stopped for the swap; empty: none
+REMOTE_UNIT=
+# OpenCPN config files there to back up first, separated by spaces
+REMOTE_CONFIGS=".opencpn/opencpn.conf"
