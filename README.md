@@ -3,7 +3,10 @@
 Keeps several running OpenCPN instances in step, on one boat or across
 networks:
 
-- **view**: chart centre, zoom and rotation (toolbar toggle "Sync view");
+- **view**: chart centre, zoom and rotation. Each instance keeps two views
+  apart: the one all instances share and its own. The toolbar toggle "Sync
+  view" switches between them; moving the chart changes only the one being
+  shown, and both are remembered across restarts;
 - **display switches**: grid, AIS, tides, ENC text and the like;
 - **waypoints and routes**: last writer wins, deletions travel as tombstones;
   the measure tool's legs travel as temporary routes;
