@@ -17,8 +17,35 @@ set(OCPN_API_DIR "${CMAKE_CURRENT_SOURCE_DIR}/opencpn-api" CACHE PATH
 # OFF: install for use on this machine.
 option(SYNC_PACKAGE "Lay the installation out for a plugin tarball" OFF)
 
-find_package(wxWidgets REQUIRED COMPONENTS core base aui xml)
-include(${wxWidgets_USE_FILE})
+if(ANDROID)
+  # OpenCPN for Android is built on wxWidgets over Qt, and it carries both.
+  # Their headers, and a host library to link against, come from a checkout
+  # of https://github.com/bdbcat/OCPNAndroidCommon (see ci/android-build.sh).
+  set(OCPN_ANDROID_COMMON "" CACHE PATH "Checkout of OCPNAndroidCommon")
+  if(NOT EXISTS "${OCPN_ANDROID_COMMON}/wxWidgets/include/wx/wx.h")
+    message(FATAL_ERROR "OCPN_ANDROID_COMMON must point at a checkout of OCPNAndroidCommon")
+  endif()
+  if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "Only arm64-v8a is set up")
+  endif()
+  set(android_qt "${OCPN_ANDROID_COMMON}/qt5/build_arm64_O3/qtbase/include")
+  include_directories(SYSTEM
+    "${OCPN_ANDROID_COMMON}/wxWidgets/libarm64/wx/include/arm-linux-androideabi-qt-unicode-static-3.1"
+    "${OCPN_ANDROID_COMMON}/wxWidgets/include"
+    "${android_qt}" "${android_qt}/QtCore" "${android_qt}/QtGui"
+    "${android_qt}/QtWidgets" "${android_qt}/QtOpenGL")
+  add_compile_definitions(__WXQT__ __OCPN__ANDROID__ ocpnUSE_GLES ocpnUSE_GL
+    USE_ANDROID_GLES2 USE_GLSL _FILE_OFFSET_BITS=64 wxUSE_GUI=1)
+  set(SYNC_RUST_TARGETS aarch64-linux-android CACHE STRING "Rust targets to build the core for" FORCE)
+  set(android_cc "${ANDROID_TOOLCHAIN_ROOT}/bin/aarch64-linux-android${ANDROID_NATIVE_API_LEVEL}-clang")
+  set(cargo_env ${CMAKE_COMMAND} -E env
+    "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${android_cc}"
+    "CC_aarch64_linux_android=${android_cc}"
+    "AR_aarch64_linux_android=${ANDROID_TOOLCHAIN_ROOT}/bin/llvm-ar")
+else()
+  find_package(wxWidgets REQUIRED COMPONENTS core base aui xml)
+  include(${wxWidgets_USE_FILE})
+endif()
 find_package(RapidJSON QUIET)
 if(NOT RapidJSON_FOUND AND NOT RAPIDJSON_INCLUDE_DIRS)
   # Header-only; fetched where the system has no package of it (Flatpak SDK).
@@ -62,7 +89,7 @@ if(SYNC_RUST_TARGETS)
   set(core_libs "")
   foreach(target ${SYNC_RUST_TARGETS})
     list(APPEND core_commands
-         COMMAND ${CARGO} build --release -p sync-ffi --target ${target}
+         COMMAND ${cargo_env} ${CARGO} build --release -p sync-ffi --target ${target}
                  --target-dir "${SYNC_CORE_OUT}")
     list(APPEND core_libs "${SYNC_CORE_OUT}/${target}/release/libsynccore.a")
   endforeach()
@@ -100,7 +127,18 @@ target_compile_definitions(sync_pi PRIVATE
 target_compile_options(sync_pi PRIVATE -Wall -Wno-deprecated-declarations)
 target_link_libraries(sync_pi PRIVATE "${SYNC_CORE_LIB}")
 
-if(APPLE)
+if(ANDROID)
+  # wxWidgets is inside the host (libgorp.so). The host library in
+  # OCPNAndroidCommon is of plugin API 1.18; what the running OpenCPN has
+  # beyond it is found when the plugin is loaded.
+  target_link_options(sync_pi PRIVATE -Wl,--gc-sections
+    -Wl,--allow-shlib-undefined -Wl,--unresolved-symbols=ignore-all
+    -Wl,-z,max-page-size=16384)
+  target_link_libraries(sync_pi PRIVATE
+    "${OCPN_ANDROID_COMMON}/opencpn/API-118/libarm64/libgorp.so" log GLESv2 m dl)
+  set(lib_dir "lib/opencpn")
+  set(data_dir "share/opencpn/plugins/sync_pi/data")
+elseif(APPLE)
   # The host app carries its own wxWidgets copy inside the bundle; linking a
   # second one into the plugin would load wx twice. Resolve wx and host
   # symbols from the running OpenCPN instead.
