@@ -2,6 +2,7 @@
 //!               [--port N] [--iface NAME]... [--connect ENDPOINT]... [--listen PORT]
 //!               [--view LAT LON PPM] [--waypoint NAME LAT LON]
 //!               [--sentence TEXT]... [--n2k PGN SOURCE HEXDATA]... [--repeat]
+//!               [--gateway PORT] [--token TEXT] [--tiles FILE]... [--announce]
 //!
 //! A node without an application behind it, for testing the transports on
 //! real networks: publishes a numbered value at --hz and reports the first
@@ -11,6 +12,8 @@
 //! --sentence and --n2k make it "hear" NMEA on instruments of its own at that
 //! moment (with --repeat: every second from then on); NMEA heard by other
 //! nodes is printed.
+//! --gateway opens the client gateway (web page on that port); --token is the
+//! control token, --tiles adds an MBTiles file, --announce turns DNS-SD on.
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +39,7 @@ fn main() {
     let mut sentences: Vec<String> = Vec::new();
     let mut n2k: Vec<(u32, u8, Vec<u8>)> = Vec::new();
     let mut repeat = false;
+    let mut gateway: Option<sync_node::gateway::GatewayConfig> = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("value");
         match arg.as_str() {
@@ -64,6 +68,10 @@ fn main() {
                 n2k.push((pgn, source, data));
             }
             "--repeat" => repeat = true,
+            "--gateway" => gateway.get_or_insert_with(Default::default).port = value().parse().unwrap(),
+            "--token" => gateway.get_or_insert_with(Default::default).control_token = value(),
+            "--tiles" => gateway.get_or_insert_with(Default::default).tiles.push(value().into()),
+            "--announce" => gateway.get_or_insert_with(Default::default).announce = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -82,6 +90,12 @@ fn main() {
         }
     }
     println!("{} [{name}] {:016x}: {}", now(), node.id(), node.describe());
+    if let Some(cfg) = gateway {
+        match node.open_gateway(cfg) {
+            Ok(_) => println!("{} [{name}] {}", now(), node.gateway_status()),
+            Err(e) => println!("{} [{name}] gateway unavailable: {e}", now()),
+        }
+    }
 
     let period = Duration::from_millis(1000 / hz.max(1));
     let names = |node: &Node| -> HashMap<u64, String> { node.nodes().into_iter().map(|n| (n.id, n.name)).collect() };

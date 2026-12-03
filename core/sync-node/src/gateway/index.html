@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>OpenCPN Sync</title>
+<style>
+  :root { --bg: #dfeaf2; --ink: #17232d; --panel: rgba(255,255,255,.92); --line: #b7c7d3; --accent: #0b63a5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #10202b; --ink: #e4edf3; --panel: rgba(20,32,42,.92); --line: #35505f; --accent: #6ab7ee; }
+  }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 14px/1.35 system-ui, sans-serif; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  .panel { position: absolute; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  #top { top: 10px; left: 10px; max-width: min(340px, calc(100vw - 80px)); }
+  #top h1 { font-size: 15px; margin: 0 0 4px; }
+  #state { font-variant-numeric: tabular-nums; }
+  #nodes { margin: 6px 0 0; padding: 0; list-style: none; }
+  #nodes li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  label { display: block; margin-top: 6px; }
+  #zoom { right: 10px; top: 10px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
+  button { font: inherit; font-size: 18px; width: 36px; height: 36px; border: 1px solid var(--line);
+    border-radius: 6px; background: transparent; color: var(--ink); }
+  #ship { bottom: 10px; left: 10px; font-variant-numeric: tabular-nums; }
+  .off { color: #c0392b; } .dim { opacity: .65; }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div class="panel" id="top">
+  <h1 id="title">OpenCPN Sync</h1>
+  <div id="state" class="off">connecting…</div>
+  <label><input type="checkbox" id="follow" checked> Follow the shared view</label>
+  <ul id="nodes"></ul>
+</div>
+<div class="panel" id="zoom"><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button></div>
+<div class="panel" id="ship">No position yet</div>
+<script>
+'use strict';
+// A client of the node's gateway: draws what the node tells it and, with the
+// control token (?token=... in the address), moves the shared view.
+const WORLD_M = 40075016.686, TILE = 256;
+const canvas = document.getElementById('map'), ctx = canvas.getContext('2d');
+const $ = id => document.getElementById(id);
+const token = new URLSearchParams(location.search).get('token') || '';
+const query = token ? '?token=' + encodeURIComponent(token) : '';
+
+let view = { lat: 54.5, lon: 18.6, zoom: 9 };
+let control = false, charts = [], ship = null, sentAt = 0, sendTimer = 0, socket = null;
+const targets = new Map(), objects = new Map(), tiles = new Map(), parts = new Map();
+
+// ---- projection: world pixels at the current zoom, origin top left
+const scale = () => TILE * 2 ** view.zoom;
+const px = lon => (lon + 180) / 360 * scale();
+const py = lat => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * scale(); };
+const lonOf = x => x / scale() * 360 - 180;
+const latOf = y => { const n = Math.PI - 2 * Math.PI * y / scale(); return 180 / Math.PI * Math.atan(Math.sinh(n)); };
+const zoomOfPpm = ppm => Math.log2(ppm * WORLD_M / TILE);
+const ppmOfZoom = zoom => TILE * 2 ** zoom / WORLD_M;
+const screen = (lat, lon) => [px(lon) - px(view.lon) + canvas.clientWidth / 2, py(lat) - py(view.lat) + canvas.clientHeight / 2];
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name);
+
+// ---- drawing
+function tile(set, z, x, y) {
+  const key = `${set.name}/${z}/${x}/${y}`;
+  let image = tiles.get(key);
+  if (!image) {
+    image = new Image();
+    image.onload = draw;
+    image.src = `tiles/${key}${query}`;
+    tiles.set(key, image);
+    if (tiles.size > 600) tiles.delete(tiles.keys().next().value);
+  }
+  return image;
+}
+
+function drawCharts(w, h) {
+  for (const set of charts) {
+    const z = Math.max(set.minzoom, Math.min(set.maxzoom, Math.round(view.zoom)));
+    const size = TILE * 2 ** (view.zoom - z), count = 2 ** z;
+    const left = px(view.lon) - w / 2, top = py(view.lat) - h / 2;
+    for (let x = Math.floor(left / size); x * size < left + w; x++) {
+      for (let y = Math.max(0, Math.floor(top / size)); y * size < top + h && y < count; y++) {
+        const image = tile(set, z, ((x % count) + count) % count, y);
+        if (image.complete && image.naturalWidth) ctx.drawImage(image, x * size - left, y * size - top, size, size);
+      }
+    }
+  }
+}
+
+function drawGrid(w, h) {
+  const span = 360 / 2 ** view.zoom * (w / TILE);
+  const step = [30, 10, 5, 2, 1, 0.5, 1 / 6, 1 / 12, 1 / 60, 1 / 120].find(s => span / s >= 3) || 1 / 600;
+  ctx.strokeStyle = css('--line'); ctx.fillStyle = css('--ink');
+  ctx.lineWidth = 1; ctx.font = '11px system-ui'; ctx.globalAlpha = 0.6;
+  const west = lonOf(px(view.lon) - w / 2), east = lonOf(px(view.lon) + w / 2);
+  const north = latOf(py(view.lat) - h / 2), south = latOf(py(view.lat) + h / 2);
+  const label = (v, pos, neg) => {
+    const minutes = Math.round(Math.abs(v) * 600) / 10, d = Math.floor(minutes / 60);
+    return `${d}°${(minutes - d * 60).toFixed(step < 1 / 60 ? 1 : 0).padStart(2, '0')}′${v < 0 ? neg : pos}`;
+  };
+  for (let lon = Math.ceil(west / step) * step; lon < east; lon += step) {
+    const [x] = screen(view.lat, lon);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    ctx.fillText(label(lon, 'E', 'W'), x + 3, h - 4);
+  }
+  for (let lat = Math.ceil(south / step) * step; lat < north; lat += step) {
+    const [, y] = screen(lat, view.lon);
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    ctx.fillText(label(lat, 'N', 'S'), w - 62, y - 3);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function arrow(x, y, course, size, fill) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate((course || 0) * Math.PI / 180);
+  ctx.beginPath(); ctx.moveTo(0, -size); ctx.lineTo(size * 0.6, size * 0.8); ctx.lineTo(0, size * 0.4); ctx.lineTo(-size * 0.6, size * 0.8); ctx.closePath();
+  ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+}
+
+function drawObjects() {
+  const ink = css('--ink');
+  const mark = p => {
+    const [x, y] = screen(p.lat, p.lon);
+    ctx.beginPath(); ctx.arc(x, y, 4, 0, 2 * Math.PI); ctx.fillStyle = '#d35400'; ctx.fill();
+    if (p.n) { ctx.fillStyle = ink; ctx.font = '12px system-ui'; ctx.fillText(p.n, x + 7, y + 4); }
+  };
+  for (const object of objects.values()) {
+    const body = object.body;
+    if (!body) continue;
+    if (object.kind === 'r' && Array.isArray(body.p)) {
+      ctx.beginPath();
+      body.p.forEach((p, i) => { const [x, y] = screen(p.lat, p.lon); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+      ctx.strokeStyle = object.temporary ? '#8e44ad' : '#d35400'; ctx.lineWidth = 2; ctx.stroke();
+      body.p.forEach(mark);
+    } else if (object.kind === 'w') mark(body);
+  }
+}
+
+function draw() {
+  const ratio = devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== w * ratio || canvas.height !== h * ratio) { canvas.width = w * ratio; canvas.height = h * ratio; }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.fillStyle = css('--bg');
+  ctx.fillRect(0, 0, w, h);
+  drawCharts(w, h); drawGrid(w, h); drawObjects();
+  const now = Date.now();
+  for (const [mmsi, t] of targets) {
+    if (now - t.at > 600000) { targets.delete(mmsi); continue; }
+    const [x, y] = screen(t.lat, t.lon);
+    arrow(x, y, t.cog, 9, '#27ae60');
+    ctx.fillStyle = css('--ink'); ctx.font = '11px system-ui'; ctx.fillText(t.name || mmsi, x + 10, y - 6);
+  }
+  if (ship) { const [x, y] = screen(ship.lat, ship.lon); arrow(x, y, ship.hdg ?? ship.cog, 13, '#e74c3c'); }
+}
+
+// ---- instruments
+const dm = (text, hemi) => { const v = parseFloat(text); if (!isFinite(v)) return NaN; const d = Math.floor(v / 100); return (d + (v - d * 100) / 60) * (hemi === 'S' || hemi === 'W' ? -1 : 1); };
+function position(lat, lon) { if (isFinite(lat) && isFinite(lon)) { ship = { ...(ship || {}), lat, lon, at: Date.now() }; shipText(); draw(); } }
+function shipText() {
+  if (!ship) return;
+  const part = (v, pos, neg) => { const a = Math.abs(v), d = Math.floor(a); return `${d}° ${((a - d) * 60).toFixed(3)}′ ${v < 0 ? neg : pos}`; };
+  let text = `${part(ship.lat, 'N', 'S')}  ${part(ship.lon, 'E', 'W')}`;
+  if (isFinite(ship.sog)) text += `  ·  ${ship.sog.toFixed(1)} kn`;
+  if (isFinite(ship.cog)) text += `  ${ship.cog.toFixed(0).padStart(3, '0')}°`;
+  $('ship').textContent = text;
+}
+
+function sentence(s) {
+  const f = s.split('*')[0].split(','), kind = f[0].slice(3);
+  if (s[0] === '!' && (kind === 'VDM' || kind === 'VDO')) return ais(f, kind === 'VDO');
+  if (kind === 'RMC' && f[2] === 'A') { ship = { ...(ship || {}), sog: parseFloat(f[7]), cog: parseFloat(f[8]) }; position(dm(f[3], f[4]), dm(f[5], f[6])); }
+  else if (kind === 'GLL' && f[6] !== 'V') position(dm(f[1], f[2]), dm(f[3], f[4]));
+  else if (kind === 'GGA' && f[6] !== '0') position(dm(f[2], f[3]), dm(f[4], f[5]));
+  else if (kind === 'HDT' && ship) { ship.hdg = parseFloat(f[1]); draw(); }
+}
+
+function ais(f, own) {
+  const total = +f[1], number = +f[2], key = f[3] + f[4];
+  let payload = f[5];
+  if (total > 1) {
+    const sofar = number === 1 ? '' : parts.get(key);
+    if (sofar === undefined) return;
+    payload = sofar + payload;
+    if (number < total) { parts.set(key, payload); return; }
+    parts.delete(key);
+  }
+  let bits = '';
+  for (const c of payload) { let v = c.charCodeAt(0) - 48; if (v > 40) v -= 8; bits += v.toString(2).padStart(6, '0'); }
+  const u = (at, len) => parseInt(bits.substr(at, len) || '0', 2);
+  const i = (at, len) => { const v = u(at, len); return v >= 2 ** (len - 1) ? v - 2 ** len : v; };
+  const text = (at, len) => { let t = ''; for (let k = at; k < at + len; k += 6) { const v = u(k, 6); t += String.fromCharCode(v < 32 ? v + 64 : v); } return t.replace(/@.*$/, '').trim(); };
+  const type = u(0, 6), mmsi = u(8, 30);
+  const put = fields => { if (own) return; targets.set(mmsi, { ...(targets.get(mmsi) || {}), ...fields, at: Date.now() }); draw(); };
+  const fix = (lon, lat, cog) => { const x = i(lon, 28) / 600000, y = i(lat, 27) / 600000; if (Math.abs(x) <= 180 && Math.abs(y) <= 90) put({ lon: x, lat: y, cog: u(cog, 12) / 10 }); };
+  if (type >= 1 && type <= 3) fix(61, 89, 116);
+  else if (type === 18) fix(57, 85, 112);
+  else if (type === 19) { fix(57, 85, 112); put({ name: text(143, 120) }); }
+  else if (type === 5 && targets.has(mmsi)) put({ name: text(112, 120) });
+  else if (type === 24 && u(38, 2) === 0 && targets.has(mmsi)) put({ name: text(40, 120) });
+}
+
+function n2k(m) {
+  const b = (m.data.match(/../g) || []).map(h => parseInt(h, 16));
+  const i32 = at => (b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24), u16 = at => b[at] | b[at + 1] << 8;
+  if (m.pgn === 129025 && b.length >= 8) position(i32(0) / 1e7, i32(4) / 1e7);
+  else if (m.pgn === 129026 && b.length >= 6 && ship) { ship.cog = u16(2) / 1e4 * 180 / Math.PI; ship.sog = u16(4) * 0.01 * 1.943844; shipText(); draw(); }
+  else if ((m.pgn === 129038 || m.pgn === 129039) && b.length >= 16) {
+    const mmsi = (i32(1) >>> 0), lon = i32(5) / 1e7, lat = i32(9) / 1e7;
+    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) { targets.set(mmsi, { ...(targets.get(mmsi) || {}), lat, lon, cog: u16(14) / 1e4 * 180 / Math.PI, at: Date.now() }); draw(); }
+  }
+}
+
+// ---- the node
+function showNodes(list) {
+  $('nodes').replaceChildren(...list.map(n => {
+    const li = document.createElement('li');
+    li.textContent = `${n.name || n.id.slice(-8)}  [${n.paths.join(', ')}]${n.same_bus ? '  same instruments' : ''}`;
+    if (n.age > 15) li.className = 'dim';
+    return li;
+  }));
+}
+
+const handlers = {
+  hello(m) {
+    control = m.control; charts = m.charts || [];
+    $('title').textContent = `OpenCPN Sync · ${m.name}`;
+    $('state').textContent = control ? 'connected, in control' : 'connected, watching';
+    $('state').className = '';
+    objects.clear();
+  },
+  nodes: m => showNodes(m.nodes),
+  charts(m) { charts = m.charts; tiles.clear(); draw(); },
+  view(m) {
+    if (!$('follow').checked || Date.now() - sentAt < 700) return;
+    view = { lat: m.lat, lon: m.lon, zoom: zoomOfPpm(m.ppm) };
+    draw();
+  },
+  object(m) { m.deleted ? objects.delete(m.guid) : objects.set(m.guid, m); draw(); },
+  nmea0183: m => sentence(m.s),
+  nmea2000: n2k,
+};
+
+function connect() {
+  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${query}`);
+  socket.onmessage = e => { const m = JSON.parse(e.data); (handlers[m.t] || (() => {}))(m); };
+  socket.onclose = () => { $('state').textContent = 'not connected'; $('state').className = 'off'; setTimeout(connect, 2000); };
+}
+
+// The user moved the map: with control, everybody follows.
+function moved() {
+  draw();
+  if (!control || !$('follow').checked || sendTimer) return;
+  sendTimer = setTimeout(() => {
+    sendTimer = 0; sentAt = Date.now();
+    if (socket.readyState === 1) socket.send(JSON.stringify({ t: 'view', lat: view.lat, lon: view.lon, ppm: ppmOfZoom(view.zoom), rot: 0 }));
+  }, 100);
+}
+
+function zoomAt(factor, x, y) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const lon = lonOf(px(view.lon) + x - w / 2), lat = latOf(py(view.lat) + y - h / 2);
+  view.zoom = Math.max(1, Math.min(20, view.zoom + factor));
+  view.lon = lonOf(px(lon) - (x - w / 2)); view.lat = latOf(py(lat) - (y - h / 2));
+  moved();
+}
+
+const pointers = new Map();
+canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); });
+canvas.addEventListener('pointerup', e => pointers.delete(e.pointerId));
+canvas.addEventListener('pointercancel', e => pointers.delete(e.pointerId));
+canvas.addEventListener('pointermove', e => {
+  const was = pointers.get(e.pointerId);
+  if (!was) return;
+  if (pointers.size === 2) {
+    const [other] = [...pointers].filter(([id]) => id !== e.pointerId).map(([, p]) => p);
+    const before = Math.hypot(was[0] - other[0], was[1] - other[1]), after = Math.hypot(e.clientX - other[0], e.clientY - other[1]);
+    if (before > 0 && after > 0) zoomAt(Math.log2(after / before), (e.clientX + other[0]) / 2, (e.clientY + other[1]) / 2);
+  } else {
+    view.lon = lonOf(px(view.lon) - (e.clientX - was[0])); view.lat = latOf(py(view.lat) - (e.clientY - was[1]));
+    moved();
+  }
+  pointers.set(e.pointerId, [e.clientX, e.clientY]);
+});
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoomAt(-e.deltaY / 400, e.clientX, e.clientY); }, { passive: false });
+$('in').onclick = () => zoomAt(1, canvas.clientWidth / 2, canvas.clientHeight / 2);
+$('out').onclick = () => zoomAt(-1, canvas.clientWidth / 2, canvas.clientHeight / 2);
+addEventListener('resize', draw);
+setInterval(draw, 30000);   // lets stale targets go
+draw(); connect();
+</script>
+</body>
+</html>

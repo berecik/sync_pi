@@ -131,6 +131,20 @@ int main(void) {
     sc_close(t1); sc_close(t2);
   }
 
+  /* Gateway: opens on a free port and reports it. */
+  {
+    sc_gateway g;
+    memset(&g, 0, sizeof g);
+    g.local_only = 1; g.control_token = "t";
+    int port = sc_gateway_open(a, &g);
+    printf("%s\n", sc_gateway_status(a));
+    CHECK(port > 0);
+    CHECK(strstr(sc_gateway_status(a), "gateway on port") != NULL);
+    sc_gateway_charts(a, "/nonexistent.mbtiles\n");
+    CHECK(strstr(sc_gateway_status(a), "0 chart sets") != NULL);
+    CHECK(sc_gateway_status(b)[0] == 0);
+  }
+
   sc_close(a); sc_close(b);
   /* NULL is tolerated everywhere. */
   sc_poll(NULL); sc_close(NULL); CHECK(sc_next_event(NULL, &e) == 0);
