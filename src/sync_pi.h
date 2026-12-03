@@ -9,7 +9,8 @@
 //              PGNs) is shared with the others, and what they receive is fed
 //              into this instance's input: a virtual bus across all nodes
 //  - clients:  a gateway (WebSocket, HTTP, chart tiles, a web page) for
-//              applications that are not nodes
+//              applications that are not nodes; they also get a picture of
+//              the chart as this instance draws it
 //  - tunnels:  nodes with no network between them talk through the instrument
 //              bus they share (a proprietary NMEA 2000 PGN, a proprietary
 //              NMEA 0183 sentence) over the host's own data connections
@@ -73,6 +74,10 @@ public:
   void SetCurrentViewPort(PlugIn_ViewPort& vp) override;
   void SetNMEASentence(wxString& sentence) override;
   void SetAISSentence(wxString& sentence) override;
+  bool RenderOverlayMultiCanvas(wxDC& dc, PlugIn_ViewPort* vp, int canvasIndex,
+                                int priority) override;
+  bool RenderGLOverlayMultiCanvas(wxGLContext* pcontext, PlugIn_ViewPort* vp,
+                                  int canvasIndex, int priority) override;
 
   void OnTick();
 
@@ -117,6 +122,8 @@ private:
   void FindDrivers();
   void PumpTunnels();
   void OpenGateway();
+  bool ChartWanted(const PlugIn_ViewPort* vp, int canvas, int priority);
+  void SendChart(const PlugIn_ViewPort& vp, wxImage image);
   std::string ChartFiles() const;
 
   wxBitmap m_bitmap;
@@ -179,6 +186,10 @@ private:
   bool m_gateway_announce = true; // DNS-SD
   int m_gateway_open = 0;         // port in use, 0: closed
   std::string m_gateway_charts;   // MBTiles files being served
+  bool m_gateway_chart = true;    // clients see the chart as drawn here
+  int64_t m_chart_sent = 0;       // when the last picture went out
+  View m_chart_view;              // ... and of which view
+  int m_chart_width = 0;
 
   // view
   bool m_have_view = false;
