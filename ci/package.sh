@@ -45,7 +45,7 @@ metadata() {  # $1: lines for the tarball, or nothing inside the tarball itself
   <open-source>yes</open-source>
   <author>beret</author>
   <source>https://github.com/berecik/sync_pi</source>
-  <info-url>https://github.com/berecik/sync_pi#readme</info-url>
+  <info-url>https://github.com/berecik/sync_pi/blob/v$version/README.md</info-url>
 
   <description>Keeps several running OpenCPN instances in step, on one boat or
 across networks: chart position and zoom, display switches, waypoints and
