@@ -1,0 +1,180 @@
+// sync_pi: keeps several running OpenCPN instances in step.
+//
+//  - view:     chart centre, zoom and rotation (toolbar toggle "Sync view")
+//  - display:  per-canvas display switches (grid, AIS, tides, ENC text, ...)
+//  - objects:  waypoints and routes, last writer wins, deletions as tombstones
+//              (the measure tool's route is an ordinary route for the plugin
+//              API, so measurements travel as temporary routes)
+//  - NMEA:     what this instance receives (NMEA 0183, AIS, chosen NMEA 2000
+//              PGNs) is shared with the others, and what they receive is fed
+//              into this instance's input: a virtual bus across all nodes
+//  - tunnels:  nodes with no network between them talk through the instrument
+//              bus they share (a proprietary NMEA 2000 PGN, a proprietary
+//              NMEA 0183 sentence) over the host's own data connections
+//
+// This file is the OpenCPN side only: it reads and applies the above through
+// the plugin API. Networking and the shared state live in the Rust core
+// (core/, interface in sync_core.h), which sends over UDP multicast and Zenoh
+// at once and drops duplicates.
+//
+// Everything runs on the GUI thread, driven by one wxTimer.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <wx/wx.h>
+#include <wx/timer.h>
+
+#include "ocpn_plugin.h"
+#include "sync_core.h"
+
+class sync_pi;
+
+class SyncTimer : public wxTimer {
+public:
+  explicit SyncTimer(sync_pi* owner) : m_owner(owner) {}
+  void Notify() override;
+
+private:
+  sync_pi* m_owner;
+};
+
+class sync_pi : public opencpn_plugin_118 {
+public:
+  explicit sync_pi(void* ppimgr);
+  ~sync_pi() override;
+
+  int Init() override;
+  bool DeInit() override;
+  void LateInit() override;
+
+  int GetAPIVersionMajor() override { return 1; }
+  int GetAPIVersionMinor() override { return 18; }
+  int GetPlugInVersionMajor() override { return SYNC_PI_VERSION_MAJOR; }
+  int GetPlugInVersionMinor() override { return SYNC_PI_VERSION_MINOR; }
+  wxBitmap* GetPlugInBitmap() override { return &m_bitmap; }
+  wxString GetCommonName() override { return "Sync"; }
+  wxString GetShortDescription() override;
+  wxString GetLongDescription() override;
+
+  int GetToolbarToolCount() override { return 1; }
+  void OnToolbarToolCallback(int id) override;
+  void ShowPreferencesDialog(wxWindow* parent) override;
+  void SetCurrentViewPort(PlugIn_ViewPort& vp) override;
+  void SetNMEASentence(wxString& sentence) override;
+  void SetAISSentence(wxString& sentence) override;
+
+  void OnTick();
+
+private:
+  struct View {
+    double lat = 0, lon = 0, ppm = 0, rot = 0;
+  };
+  struct Display {
+    bool flag[10] = {};  // light descriptions: host has no getter
+    int category = 0;
+    bool operator==(const Display& o) const;
+  };
+
+  void LoadConfig();
+  void SaveConfig();
+  void OpenCore();
+  void CloseCore();
+  wxString NodesText();
+
+  void OnEvent(const sc_event& event);
+  void SendView();
+  void ApplyView(const View& view);
+  Display ReadDisplay() const;
+  void PollDisplay();
+  void ApplyDisplay(const Display& display);
+
+  void ScanObjects();
+  bool SerialiseObject(char kind, const std::string& guid, std::string* json,
+                       std::set<std::string>* route_points,
+                       bool* temporary) const;
+  bool ApplyObject(char kind, const std::string& guid, const std::string& json,
+                   bool temporary);
+  bool DeleteObject(char kind, const std::string& guid);
+
+  void OpenNmea();
+  void OnN2k(ObservedEvt& ev);
+  bool FindLoopback();
+  void InjectNmea0183(const sc_event& event);
+  void InjectNmea2000(const sc_event& event);
+
+  void OnTunnelN2k(ObservedEvt& ev);
+  void FindDrivers();
+  void PumpTunnels();
+
+  wxBitmap m_bitmap;
+  SyncTimer m_timer;
+  sc_node* m_core = nullptr;
+  int m_tool_id = -1;
+  int64_t m_ticks = 0;
+  std::string m_nodes_logged;
+  std::set<std::string> m_failed_logged;  // objects whose failure is in the log
+
+  // settings
+  bool m_sync_view = true;
+  bool m_sync_display = true;
+  bool m_sync_objects = true;
+  wxString m_node_name;        // shown in the other nodes' lists
+  bool m_forward = true;       // pass messages on between networks
+  bool m_udp = true;           // multicast on the local networks
+  wxString m_group = "239.192.77.68";
+  int m_port = 27682;
+  bool m_all_ifaces = true;    // multicast on every interface
+  wxString m_ifaces;           // otherwise: interface names, comma separated
+  bool m_zenoh = true;         // routed transport across networks
+  wxString m_namespace = "default";  // nodes of another namespace are strangers
+  wxString m_connect;          // addresses where discovery cannot reach (VPN)
+  int m_listen_port = 0;       // fixed port for nodes named in others' Connect
+
+  // NMEA
+  bool m_share_nmea = true;    // tell the others what this instance receives
+  bool m_receive_nmea = true;  // feed what the others receive into this one
+  wxString m_n2k_pgns;         // NMEA 2000 PGNs to share, comma separated
+  wxString m_nmea_exclude;     // sentences not to share, by talker + type
+  wxEvtHandler m_evt;          // receives NMEA 2000 messages from the host
+  std::vector<std::shared_ptr<ObservableListener>> m_n2k_listeners;
+  std::string m_loopback;      // host driver that takes messages as received
+  int64_t m_loopback_sought = 0;
+  std::string m_bus_logged;
+  bool m_debug = false;        // log every NMEA message passed either way
+  int m_nmea_rate = 300;       // most NMEA events shared per second
+
+  // tunnels: 0 off, 1 answer when another node is heard, 2 call as well
+  int m_tunnel_n2k = 1;
+  int m_tunnel_n2k_pgn = 130816;  // proprietary fast-packet PGN
+  int m_tunnel_n2k_rate = 400;    // bytes per second
+  int m_tunnel_0183 = 1;
+  int m_tunnel_0183_rate = 160;
+  bool m_tunnel_nmea = false;  // instrument data crosses tunnels as well
+  int m_core_n2k = -1;         // the core's numbers for the two tunnels
+  int m_core_0183 = -1;
+  std::shared_ptr<ObservableListener> m_tunnel_listener;
+  std::vector<std::string> m_n2k_drivers;   // host connections to transmit on
+  std::vector<std::string> m_0183_drivers;
+  int64_t m_drivers_sought = 0;
+  std::string m_tunnels_logged;
+
+  // view
+  bool m_have_view = false;
+  bool m_view_dirty = false;
+  View m_view;
+  int64_t m_view_quiet_until = 0;
+  bool m_have_remote_view = false;  // where the others look, while not following
+  View m_remote_view;
+
+  // display
+  bool m_have_display = false;
+  Display m_display;
+
+  // objects
+  bool m_objects_ready = false;  // nav objects loaded (LateInit seen)
+};
