@@ -258,7 +258,7 @@ wxString StateDir() {
 
 void SyncTimer::Notify() { m_owner->OnTick(); }
 
-sync_pi::sync_pi(void* ppimgr) : opencpn_plugin_118(ppimgr), m_timer(this) {
+sync_pi::sync_pi(void* ppimgr) : opencpn_plugin_120(ppimgr), m_timer(this) {
   wxFileName icon(GetPluginDataDir("sync_pi"), "sync_pi.svg");
   icon.AppendDir("data");
   m_bitmap = GetBitmapFromSVGFile(icon.GetFullPath(), 32, 32);
@@ -497,6 +497,12 @@ void sync_pi::OpenGateway() {
   cfg.read_token = read.c_str();
   cfg.tiles = m_gateway_charts.c_str();
   cfg.announce = m_gateway_announce;
+  // The web client installed with the plugin.
+  wxFileName web(GetPluginDataDir("sync_pi"), "");
+  web.AppendDir("data");
+  web.AppendDir("web");
+  std::string web_root = Utf8(web.GetPath());
+  if (web.DirExists()) cfg.web_root = web_root.c_str();
   m_gateway_open = sc_gateway_open(m_core, &cfg);
   if (m_gateway_open)
     wxLogMessage("sync_pi: %s", sc_gateway_status(m_core));

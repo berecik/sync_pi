@@ -1,0 +1,42 @@
+name: package
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: brew install wxwidgets@3.2 rapidjson ninja
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: |
+          export PATH="$(brew --prefix wxwidgets@3.2)/bin:$PATH"
+          MACOSX_DEPLOYMENT_TARGET=11.0 ci/package.sh darwin-wx32 10 "arm64;x86_64" -G Ninja \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - run: lipo -archs build-darwin-wx32-10/libsync_pi.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin
+          path: dist/
+  debian:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { base: 'debian:12', target: debian-x86_64, version: '12' }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: docker build -f ci/debian.Dockerfile --build-arg BASE=${{ matrix.base }} -t build ci
+      - run: >
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src build
+          ci/package.sh ${{ matrix.target }} ${{ matrix.version }} x86_64 -G Ninja
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}-${{ matrix.version }}
+          path: dist/

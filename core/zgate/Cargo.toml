@@ -1,9 +1,0 @@
-# Stage-1 gate tool: one Zenoh node with a configurable role, used to test
-# discovery, routing between segments, interface choice and failover.
-[package]
-name = "zgate"
-version = "0.0.1"
-edition = "2021"
-
-[dependencies]
-zenoh = "1"

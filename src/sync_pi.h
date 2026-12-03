@@ -15,9 +15,9 @@
 //              NMEA 0183 sentence) over the host's own data connections
 //
 // This file is the OpenCPN side only: it reads and applies the above through
-// the plugin API. Networking and the shared state live in the Rust core
-// (core/, interface in sync_core.h), which sends over UDP multicast and Zenoh
-// at once and drops duplicates.
+// the plugin API (1.20: OpenCPN 5.12 or later). Networking and the shared
+// state live in the Rust core (submodule core/, interface in sync_core.h),
+// which sends over UDP multicast and Zenoh at once and drops duplicates.
 //
 // Everything runs on the GUI thread, driven by one wxTimer.
 #pragma once
@@ -45,7 +45,7 @@ private:
   sync_pi* m_owner;
 };
 
-class sync_pi : public opencpn_plugin_118 {
+class sync_pi : public opencpn_plugin_120 {
 public:
   explicit sync_pi(void* ppimgr);
   ~sync_pi() override;
@@ -55,9 +55,13 @@ public:
   void LateInit() override;
 
   int GetAPIVersionMajor() override { return 1; }
-  int GetAPIVersionMinor() override { return 18; }
+  int GetAPIVersionMinor() override { return 20; }
   int GetPlugInVersionMajor() override { return SYNC_PI_VERSION_MAJOR; }
   int GetPlugInVersionMinor() override { return SYNC_PI_VERSION_MINOR; }
+  int GetPlugInVersionPatch() override { return SYNC_PI_VERSION_PATCH; }
+  int GetPlugInVersionPost() override { return 0; }
+  const char* GetPlugInVersionPre() override { return ""; }
+  const char* GetPlugInVersionBuild() override { return ""; }
   wxBitmap* GetPlugInBitmap() override { return &m_bitmap; }
   wxString GetCommonName() override { return "Sync"; }
   wxString GetShortDescription() override;

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 : "${REMOTE_HOST:?}" "${REMOTE_DIR:?}" "${REMOTE_PLUGIN:?}"
 stamp=$(date +%Y-%m-%d)
 
-rsync -a --delete --exclude build --exclude core/target --exclude .git --exclude deploy.conf \
+rsync -a --delete --exclude 'build*' --exclude dist --exclude core/target --exclude .git --exclude deploy.conf \
   ./ "$REMOTE_HOST:$REMOTE_DIR/"
 ssh -o ServerAliveInterval=15 "$REMOTE_HOST" "
   set -eu

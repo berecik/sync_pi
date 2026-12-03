@@ -1,9 +1,0 @@
-// router-mesh without multicast: nodes meet only through configured addresses and gossip.
-{
-  mode: "router",
-  listen: { endpoints: ["tcp/[::]:7447"] },
-  scouting: {
-    multicast: { enabled: false },
-    gossip: { multihop: true, autoconnect: { router: ["router", "peer"] } },
-  },
-}

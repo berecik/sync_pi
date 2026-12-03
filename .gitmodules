@@ -1,0 +1,6 @@
+[submodule "core"]
+	path = core
+	url = https://github.com/berecik/opencpn-sync-core.git
+[submodule "client"]
+	path = client
+	url = https://github.com/berecik/opencpn-sync-client.git
