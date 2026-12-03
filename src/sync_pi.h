@@ -1,6 +1,9 @@
 // sync_pi: keeps several running OpenCPN instances in step.
 //
-//  - view:     chart centre, zoom and rotation (toolbar toggle "Sync view")
+//  - view:     chart centre, zoom and rotation. Two are kept: the view all
+//              nodes share and this instance's own; the toolbar toggle
+//              "Sync view" switches between them and neither changes the
+//              other
 //  - display:  per-canvas display switches (grid, AIS, tides, ENC text, ...)
 //  - objects:  waypoints and routes, last writer wins, deletions as tombstones
 //              (the measure tool's route is an ordinary route for the plugin
@@ -11,6 +14,9 @@
 //  - clients:  a gateway (WebSocket, HTTP, chart tiles, a web page) for
 //              applications that are not nodes; they also get a picture of
 //              the chart as this instance draws it
+//  - controls: a hardware panel (joystick, knob, keys, switch) on the
+//              instrument bus moves the shared view by itself; its switch
+//              and keys act on the instance it is wired next to
 //  - tunnels:  nodes with no network between them talk through the instrument
 //              bus they share (a proprietary NMEA 2000 PGN, a proprietary
 //              NMEA 0183 sentence) over the host's own data connections
@@ -125,6 +131,11 @@ private:
   bool ChartWanted(const PlugIn_ViewPort* vp, int canvas, int priority);
   void SendChart(const PlugIn_ViewPort& vp, wxImage image);
   void GrabChart();
+
+  void SetFollow(bool follow);
+  void OnCommand(const sc_event& event);
+  void DoAction(const wxString& action);
+  void PlaceKeyLabels();
   std::string ChartFiles() const;
 
   wxBitmap m_bitmap;
@@ -196,13 +207,26 @@ private:
   bool m_have_viewport = false;
   PlugIn_ViewPort m_viewport;     // what the host shows now
 
+  // hardware keys (a control panel on the instrument bus next to this
+  // instance): what key 1, 2, ... do, and captions for them on the screen
+  wxString m_keys;             // actions, comma separated; "caption=action"
+  wxString m_key_labels;       // edge to show the captions at: "", left, right, top, bottom
+  wxPanel* m_key_panel = nullptr;
+  wxString m_key_panel_made;   // what the panel was built for
+  wxSize m_key_panel_canvas;
+
   // view
   bool m_have_view = false;
   bool m_view_dirty = false;
   View m_view;
   int64_t m_view_quiet_until = 0;
-  bool m_have_remote_view = false;  // where the others look, while not following
+  // Two views are kept apart: the one all nodes share and this instance's
+  // own. The toolbar toggle (or a hardware switch) says which one the chart
+  // shows; the other one waits untouched, also across restarts.
+  bool m_have_remote_view = false;  // the shared view, as last told or set here
   View m_remote_view;
+  bool m_have_local_view = false;   // where this instance looked on its own
+  View m_local_view;
 
   // display
   bool m_have_display = false;

@@ -57,6 +57,11 @@ const char* const kDefaultPgns =
     "129041,129283,129284,129285,129539,129540,129793,129794,129798,129802,"
     "129809,129810,130306,130310,130311,130312,130313,130314,130316,130577";
 
+// What the keys of a control panel do unless set otherwise, key 1 first.
+const char* const kDefaultKeys =
+    "Zoom +=zoom_in,Zoom -=zoom_out,Ship=center,Follow=follow_ship,"
+    "Sync=sync,North up=north_up";
+
 int64_t WallMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch())
@@ -319,6 +324,8 @@ void sync_pi::LateInit() {
 
 bool sync_pi::DeInit() {
   m_timer.Stop();
+  if (m_key_panel) m_key_panel->Destroy();
+  m_key_panel = nullptr;
   m_n2k_listeners.clear();
   m_tunnel_listener.reset();
   SaveConfig();
@@ -359,6 +366,26 @@ void sync_pi::LoadConfig() {
   conf->Read("GatewayReadToken", &m_gateway_read_token, "");
   conf->Read("GatewayAnnounce", &m_gateway_announce, true);
   conf->Read("GatewayChart", &m_gateway_chart, true);
+  // The two views, as "lat lon scale rotation".
+  auto read_view = [conf](const char* key, View* view) {
+    wxString text;
+    conf->Read(key, &text, "");
+    wxArrayString f = wxStringTokenize(text, " ");
+    double v[4] = {0, 0, 0, 0};
+    if (f.size() != 4) return false;
+    for (int i = 0; i < 4; i++)
+      if (!f[i].ToCDouble(&v[i])) return false;
+    if (v[2] <= 0 || std::fabs(v[0]) > 90 || std::fabs(v[1]) > 360) return false;
+    view->lat = v[0];
+    view->lon = v[1];
+    view->ppm = v[2];
+    view->rot = v[3];
+    return true;
+  };
+  m_have_local_view = read_view("LocalView", &m_local_view);
+  m_have_remote_view = read_view("SharedView", &m_remote_view);
+  conf->Read("Keys", &m_keys, kDefaultKeys);
+  conf->Read("KeyLabels", &m_key_labels, "");
   m_gateway_port = std::clamp(m_gateway_port, 1, 65535);
   conf->Read("TunnelN2k", &m_tunnel_n2k, 1);
   conf->Read("TunnelN2kPgn", &m_tunnel_n2k_pgn, 130816);
@@ -406,6 +433,17 @@ void sync_pi::SaveConfig() {
   conf->Write("GatewayReadToken", m_gateway_read_token);
   conf->Write("GatewayAnnounce", m_gateway_announce);
   conf->Write("GatewayChart", m_gateway_chart);
+  auto write_view = [conf](const char* key, bool have, const View& view) {
+    if (have)
+      conf->Write(key, wxString::FromCDouble(view.lat, 7) + " " +
+                           wxString::FromCDouble(view.lon, 7) + " " +
+                           wxString::FromCDouble(view.ppm, 10) + " " +
+                           wxString::FromCDouble(view.rot, 5));
+  };
+  write_view("LocalView", m_have_local_view, m_local_view);
+  write_view("SharedView", m_have_remote_view, m_remote_view);
+  conf->Write("Keys", m_keys);
+  conf->Write("KeyLabels", m_key_labels);
   conf->Write("TunnelN2k", m_tunnel_n2k);
   conf->Write("TunnelN2kPgn", m_tunnel_n2k_pgn);
   conf->Write("TunnelN2kRate", m_tunnel_n2k_rate);
@@ -532,13 +570,21 @@ void sync_pi::CloseCore() {
 }
 
 void sync_pi::OnToolbarToolCallback(int id) {
-  if (id != m_tool_id) return;
-  m_sync_view = !m_sync_view;
+  if (id == m_tool_id) SetFollow(!m_sync_view);
+}
+
+// Show the shared view or this instance's own: the toolbar toggle, the
+// hardware switch and a key all end here. Each view stays as it was left:
+// switching to the shared one goes where the others are looking now,
+// switching back returns to where this instance looked on its own.
+void sync_pi::SetFollow(bool follow) {
+  if (follow == m_sync_view) return;
+  m_sync_view = follow;
   SetToolbarItemState(m_tool_id, m_sync_view);
   m_have_display = false;
-  SaveConfig();
-  // Re-joining: go where the others are looking.
   if (m_sync_view && m_have_remote_view) ApplyView(m_remote_view);
+  if (!m_sync_view && m_have_local_view) ApplyView(m_local_view);
+  SaveConfig();
 }
 
 wxString sync_pi::NodesText() {
@@ -717,6 +763,21 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   auto* tunnel_nmea = check(
       _("Send the NMEA data of other nodes through these links as well"),
       m_tunnel_nmea);
+  top->Add(new wxStaticLine(page), 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+  // A control panel on the bus: what its keys do here.
+  auto* keys_grid = grid_of();
+  auto* keys = field(keys_grid, _("Keys of a control panel (caption=action, ...)"), m_keys);
+  wxArrayString edges;
+  edges.Add(_("Not shown"));
+  edges.Add(_("Left edge"));
+  edges.Add(_("Right edge"));
+  edges.Add(_("Top edge"));
+  edges.Add(_("Bottom edge"));
+  const wxString edge_names[] = {"", "left", "right", "top", "bottom"};
+  int edge = 0;
+  for (int i = 1; i < 5; i++)
+    if (m_key_labels.IsSameAs(edge_names[i], false)) edge = i;
+  auto* key_labels = choice(keys_grid, _("Captions for the keys"), edges, edge);
   top->AddSpacer(8);
 
   tab(_("Clients"));
@@ -820,6 +881,8 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   m_tunnel_n2k = std::max(0, tunnel_n2k->GetSelection());
   m_tunnel_0183 = std::max(0, tunnel_0183->GetSelection());
   m_tunnel_nmea = tunnel_nmea->GetValue();
+  m_keys = keys->GetValue().Trim();
+  m_key_labels = edge_names[std::clamp(key_labels->GetSelection(), 0, 4)];
   m_gateway = gateway->GetValue();
   number(gateway_port, 1, 65535, &m_gateway_port);
   m_gateway_token = gateway_token->GetValue().Trim();
@@ -903,6 +966,7 @@ void sync_pi::OnTick() {
     RequestRefresh(GetCanvasByIndex(0));
   }
   if (m_ticks % (1000 / kTickMs) == 10) GrabChart();
+  if (m_ticks % (1000 / kTickMs) == 5) PlaceKeyLabels();
 
   if (m_ticks % 2 == 0 && m_view_dirty) SendView();
   if (m_ticks % (1000 / kTickMs) == 0) PollDisplay();
@@ -982,6 +1046,9 @@ void sync_pi::OnEvent(const sc_event& event) {
                      event.origin_name, event.pgn, event.n2k_source,
                      int(event.len));
       if (m_receive_nmea) InjectNmea2000(event);
+      break;
+    case SC_EVENT_COMMAND:
+      OnCommand(event);
       break;
     default:
       break;  // endpoint messages: nothing to do with them yet
@@ -1132,6 +1199,133 @@ void sync_pi::InjectNmea2000(const sc_event& event) {
     line += hex;
   }
   WriteLoopback(m_loopback, line);
+}
+
+// ----------------------------------------------------------------- controls
+//
+// A control panel is a small device on the instrument bus (see the firmware
+// repository). Its joystick and knob move the shared view by themselves,
+// like any node would. Its switch and keys are orders for the instance the
+// panel is wired next to; the core says which orders are meant for us.
+
+void sync_pi::OnCommand(const sc_event& event) {
+  if (m_debug)
+    wxLogMessage("sync_pi: order %d value %d from %016llx%s", event.command_code,
+                 event.command_value, (unsigned long long)event.origin,
+                 event.direct ? "" : " (not for this instance)");
+  if (!event.direct) return;
+  if (event.command_code == SC_COMMAND_FOLLOW) {
+    SetFollow(event.command_value == 2 ? !m_sync_view : event.command_value != 0);
+  } else if (event.command_code == SC_COMMAND_KEY && event.command_value >= 1) {
+    wxArrayString keys = wxStringTokenize(m_keys, ",");
+    if (size_t(event.command_value) > keys.size()) return;
+    DoAction(keys[event.command_value - 1].AfterLast('=').Trim().Trim(false));
+  }
+}
+
+// One action of a key. Most go through the plugin API; "key:F9" and the
+// like press that key in the chart window, for everything the host has a
+// keyboard shortcut for.
+void sync_pi::DoAction(const wxString& action) {
+  if (GetCanvasCount() < 1) return;
+  if (action == "zoom_in") {
+    PluginZoomCanvas(0, 2.0);
+  } else if (action == "zoom_out") {
+    PluginZoomCanvas(0, 0.5);
+  } else if (action == "center") {
+    PluginCenterOwnship(0);
+  } else if (action == "follow_ship") {
+    PluginSetFollowMode(0, !PluginGetFollowMode(0));
+  } else if (action == "sync") {
+    SetFollow(!m_sync_view);
+  } else if (action == "north_up") {
+    SetNavigationMode(PI_NORTH_UP_MODE, 0);
+  } else if (action == "course_up") {
+    SetNavigationMode(PI_COURSE_UP_MODE, 0);
+  } else if (action == "head_up") {
+    SetNavigationMode(PI_HEAD_UP_MODE, 0);
+  } else if (action == "day") {
+    SetAppColorScheme(PI_GLOBAL_COLOR_SCHEME_DAY);
+  } else if (action == "dusk") {
+    SetAppColorScheme(PI_GLOBAL_COLOR_SCHEME_DUSK);
+  } else if (action == "night") {
+    SetAppColorScheme(PI_GLOBAL_COLOR_SCHEME_NIGHT);
+  } else if (action.StartsWith("key:")) {
+    // "key:F9", "key:ctrl+space", "key:m"
+    wxString name = action.Mid(4).Lower();
+    wxKeyEvent press(wxEVT_KEY_DOWN);
+    while (name.Contains("+")) {
+      wxString modifier = name.BeforeFirst('+');
+      name = name.AfterFirst('+');
+      if (modifier == "ctrl") press.SetControlDown(true);
+      if (modifier == "shift") press.SetShiftDown(true);
+      if (modifier == "alt") press.SetAltDown(true);
+    }
+    long number = 0;
+    if (name.StartsWith("f") && name.Mid(1).ToLong(&number) && number >= 1 &&
+        number <= 12)
+      press.m_keyCode = WXK_F1 + number - 1;
+    else if (name == "space")
+      press.m_keyCode = WXK_SPACE;
+    else if (name == "esc")
+      press.m_keyCode = WXK_ESCAPE;
+    else if (name.length() == 1)
+      press.m_keyCode = wxToupper(name[0]);
+    else
+      return;
+    wxWindow* canvas = GetCanvasByIndex(0);
+    press.SetEventObject(canvas);
+    canvas->GetEventHandler()->AddPendingEvent(press);
+  } else if (m_debug) {
+    wxLogMessage("sync_pi: unknown action \"%s\"", action);
+  }
+}
+
+// Captions for the keys along one edge of the chart window, next to where
+// the hardware keys sit: key 1 first, from the top or from the left.
+void sync_pi::PlaceKeyLabels() {
+  wxWindow* canvas = GetCanvasCount() > 0 ? GetCanvasByIndex(0) : nullptr;
+  wxString wanted = m_key_labels.Lower() + "|" + m_keys;
+  bool edge_known = m_key_labels.IsSameAs("left", false) || m_key_labels.IsSameAs("right", false) ||
+                    m_key_labels.IsSameAs("top", false) || m_key_labels.IsSameAs("bottom", false);
+  if (!canvas || !edge_known) {
+    if (m_key_panel) m_key_panel->Destroy();
+    m_key_panel = nullptr;
+    m_key_panel_made.clear();
+    return;
+  }
+  wxSize size = canvas->GetClientSize();
+  if (m_key_panel && wanted == m_key_panel_made && size == m_key_panel_canvas) return;
+  if (m_key_panel) m_key_panel->Destroy();
+  m_key_panel_made = wanted;
+  m_key_panel_canvas = size;
+
+  bool along_side = m_key_labels.IsSameAs("left", false) || m_key_labels.IsSameAs("right", false);
+  m_key_panel = new wxPanel(canvas);
+  m_key_panel->SetBackgroundColour(wxColour(24, 32, 40));
+  auto* sizer = new wxBoxSizer(along_side ? wxVERTICAL : wxHORIZONTAL);
+  for (const wxString& key : wxStringTokenize(m_keys, ",")) {
+    wxString caption = key.Contains("=") ? key.BeforeFirst('=') : key;
+    auto* text = new wxStaticText(m_key_panel, wxID_ANY, caption.Trim().Trim(false),
+                                  wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
+    wxFont font = text->GetFont();
+    font.MakeBold();
+    text->SetFont(font);
+    // Charts come in every colour: light text on a dark plate reads on all.
+    text->SetBackgroundColour(wxColour(24, 32, 40));
+    text->SetForegroundColour(*wxWHITE);
+    // Each caption takes an equal share of the edge, like the keys do.
+    sizer->Add(text, 1, wxALIGN_CENTER | wxALL, 4);
+  }
+  m_key_panel->SetSizer(sizer);
+  wxSize best = m_key_panel->GetBestSize();
+  int thickness = along_side ? best.x + 8 : best.y + 8;
+  if (m_key_labels.IsSameAs("left", false)) m_key_panel->SetSize(0, 0, thickness, size.y);
+  if (m_key_labels.IsSameAs("right", false)) m_key_panel->SetSize(size.x - thickness, 0, thickness, size.y);
+  if (m_key_labels.IsSameAs("top", false)) m_key_panel->SetSize(0, 0, size.x, thickness);
+  if (m_key_labels.IsSameAs("bottom", false)) m_key_panel->SetSize(0, size.y - thickness, size.x, thickness);
+  m_key_panel->Layout();
+  m_key_panel->Raise();
 }
 
 // ------------------------------------------------------------ chart picture
@@ -1352,6 +1546,11 @@ void sync_pi::SetCurrentViewPort(PlugIn_ViewPort& vp) {
 
   m_view = now;
   m_have_view = true;
+  if (!m_sync_view) {
+    // Looking around alone: this is the instance's own view, nobody else's.
+    m_local_view = now;
+    m_have_local_view = true;
+  }
   // A change we caused by applying a remote view is not ours to announce.
   if (first || !m_sync_view || WallMs() < m_view_quiet_until) return;
   m_view_dirty = true;
@@ -1362,6 +1561,9 @@ void sync_pi::SendView() {
   if (!m_sync_view || !m_have_view) return;
   sc_publish_view(m_core, Finite(m_view.lat), Finite(m_view.lon),
                   Finite(m_view.ppm), float(Finite(m_view.rot)));
+  // What was moved here while following is the shared view now.
+  m_remote_view = m_view;
+  m_have_remote_view = true;
 }
 
 void sync_pi::ApplyView(const View& view) {

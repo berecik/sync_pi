@@ -3,7 +3,10 @@
 Keeps several running OpenCPN instances in step, on one boat or across
 networks:
 
-- **view**: chart centre, zoom and rotation (toolbar toggle "Sync view");
+- **view**: chart centre, zoom and rotation. Each instance keeps two views
+  apart: the one all instances share and its own. The toolbar toggle "Sync
+  view" switches between them; moving the chart changes only the one being
+  shown, and both are remembered across restarts;
 - **display switches**: grid, AIS, tides, ENC text and the like;
 - **waypoints and routes**: last writer wins, deletions travel as tombstones;
   the measure tool's legs travel as temporary routes;
@@ -13,6 +16,12 @@ networks:
 - **tunnels**: instances with no network between them talk through an
   instrument bus they share (a proprietary NMEA 2000 PGN, `$PSYNC`
   sentences);
+- **controls**: a hardware panel on the instrument bus (joystick, knob,
+  keys, switch; see
+  [opencpn-sync-firmware](https://github.com/berecik/opencpn-sync-firmware))
+  moves the shared view; its switch turns following on and off and its keys
+  trigger actions in the OpenCPN it is wired next to, with captions along an
+  edge of the chart window;
 - **clients**: a gateway for browsers and phones with a map, the own ship,
   AIS targets and the shared view. Clients see the chart as this OpenCPN
   draws it, whatever kind of chart it is.
@@ -60,6 +69,15 @@ Options → Plugins → Sync → Preferences. Everything is also a key in
 - **NMEA**: sharing of received data, the NMEA 2000 PGNs to share, and the
   links through instrument buses.
 - **Clients**: the gateway for browsers and phones.
+
+### Keys of a control panel
+
+`Keys` lists what key 1, 2, ... do, as `caption=action`. Actions: `zoom_in`,
+`zoom_out`, `center` (on the ship), `follow_ship`, `sync` (follow the shared
+view or not), `north_up`, `course_up`, `head_up`, `day`, `dusk`, `night`, and
+`key:<name>` for anything OpenCPN has a keyboard shortcut for (`key:F9`,
+`key:ctrl+space`). `KeyLabels` (`left`, `right`, `top`, `bottom`) shows the
+captions along that edge of the chart window, to sit next to the keys.
 
 ### What to know before turning things on
 
