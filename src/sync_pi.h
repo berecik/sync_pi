@@ -11,6 +11,9 @@
 //  - clients:  a gateway (WebSocket, HTTP, chart tiles, a web page) for
 //              applications that are not nodes; they also get a picture of
 //              the chart as this instance draws it
+//  - controls: a hardware panel (joystick, knob, keys, switch) on the
+//              instrument bus moves the shared view by itself; its switch
+//              and keys act on the instance it is wired next to
 //  - tunnels:  nodes with no network between them talk through the instrument
 //              bus they share (a proprietary NMEA 2000 PGN, a proprietary
 //              NMEA 0183 sentence) over the host's own data connections
@@ -125,6 +128,11 @@ private:
   bool ChartWanted(const PlugIn_ViewPort* vp, int canvas, int priority);
   void SendChart(const PlugIn_ViewPort& vp, wxImage image);
   void GrabChart();
+
+  void SetFollow(bool follow);
+  void OnCommand(const sc_event& event);
+  void DoAction(const wxString& action);
+  void PlaceKeyLabels();
   std::string ChartFiles() const;
 
   wxBitmap m_bitmap;
@@ -195,6 +203,14 @@ private:
   int64_t m_overlay_seen = 0;     // when the host last called for overlays
   bool m_have_viewport = false;
   PlugIn_ViewPort m_viewport;     // what the host shows now
+
+  // hardware keys (a control panel on the instrument bus next to this
+  // instance): what key 1, 2, ... do, and captions for them on the screen
+  wxString m_keys;             // actions, comma separated; "caption=action"
+  wxString m_key_labels;       // edge to show the captions at: "", left, right, top, bottom
+  wxPanel* m_key_panel = nullptr;
+  wxString m_key_panel_made;   // what the panel was built for
+  wxSize m_key_panel_canvas;
 
   // view
   bool m_have_view = false;
