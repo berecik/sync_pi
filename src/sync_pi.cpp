@@ -1,5 +1,12 @@
 #include "sync_pi.h"
 
+#ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION
+#include <OpenGL/gl.h>
+#else
+#include <GL/gl.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -11,9 +18,11 @@
 #include <arpa/inet.h>
 
 #include <wx/checklst.h>
+#include <wx/dcmemory.h>
 #include <wx/dir.h>
 #include <wx/fileconf.h>
 #include <wx/filename.h>
+#include <wx/mstream.h>
 #include <wx/notebook.h>
 #include <wx/statline.h>
 #include <wx/tokenzr.h>
@@ -298,7 +307,8 @@ int sync_pi::Init() {
 
   return WANTS_TOOLBAR_CALLBACK | INSTALLS_TOOLBAR_TOOL | WANTS_PREFERENCES |
          WANTS_CONFIG | WANTS_ONPAINT_VIEWPORT | WANTS_LATE_INIT |
-         WANTS_NMEA_SENTENCES | WANTS_AIS_SENTENCES;
+         WANTS_NMEA_SENTENCES | WANTS_AIS_SENTENCES | WANTS_OVERLAY_CALLBACK |
+         WANTS_OPENGL_OVERLAY_CALLBACK;
 }
 
 void sync_pi::LateInit() {
@@ -348,6 +358,7 @@ void sync_pi::LoadConfig() {
   conf->Read("GatewayToken", &m_gateway_token, "");
   conf->Read("GatewayReadToken", &m_gateway_read_token, "");
   conf->Read("GatewayAnnounce", &m_gateway_announce, true);
+  conf->Read("GatewayChart", &m_gateway_chart, true);
   m_gateway_port = std::clamp(m_gateway_port, 1, 65535);
   conf->Read("TunnelN2k", &m_tunnel_n2k, 1);
   conf->Read("TunnelN2kPgn", &m_tunnel_n2k_pgn, 130816);
@@ -394,6 +405,7 @@ void sync_pi::SaveConfig() {
   conf->Write("GatewayToken", m_gateway_token);
   conf->Write("GatewayReadToken", m_gateway_read_token);
   conf->Write("GatewayAnnounce", m_gateway_announce);
+  conf->Write("GatewayChart", m_gateway_chart);
   conf->Write("TunnelN2k", m_tunnel_n2k);
   conf->Write("TunnelN2kPgn", m_tunnel_n2k_pgn);
   conf->Write("TunnelN2kRate", m_tunnel_n2k_rate);
@@ -721,6 +733,8 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
       m_gateway_read_token);
   auto* announce = check(_("Announce on the local networks (DNS-SD)"),
                          m_gateway_announce);
+  auto* chart = check(_("Show the chart as drawn here in the clients"),
+                      m_gateway_chart);
   // Where to point a browser, one line per address of this host.
   wxString addresses;
   if (m_gateway_open) {
@@ -811,6 +825,7 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   m_gateway_token = gateway_token->GetValue().Trim();
   m_gateway_read_token = gateway_read->GetValue().Trim();
   m_gateway_announce = announce->GetValue();
+  m_gateway_chart = chart->GetValue();
 
   m_have_display = false;
   SetToolbarItemState(m_tool_id, m_sync_view);
@@ -878,6 +893,16 @@ void sync_pi::OnTick() {
       conf->Read("/PlugIns/Sync/DebugPrefs", &show, false);
     if (show) ShowPreferencesDialog(GetOCPNCanvasWindow());
   }
+
+  // A chart at rest is not redrawn by the host; a client that waits for a
+  // picture (it just connected, or the last one is old) gets one drawn.
+  if (m_ticks % (1000 / kTickMs) == 0 && m_gateway_open && m_gateway_chart &&
+      WallMs() - m_chart_sent >= 5000 && sc_gateway_wants(m_core, "chart") &&
+      GetCanvasCount() > 0) {
+    if (m_debug) wxLogMessage("sync_pi: asking the host to draw its chart");
+    RequestRefresh(GetCanvasByIndex(0));
+  }
+  if (m_ticks % (1000 / kTickMs) == 10) GrabChart();
 
   if (m_ticks % 2 == 0 && m_view_dirty) SendView();
   if (m_ticks % (1000 / kTickMs) == 0) PollDisplay();
@@ -1109,6 +1134,128 @@ void sync_pi::InjectNmea2000(const sc_event& event) {
   WriteLoopback(m_loopback, line);
 }
 
+// ------------------------------------------------------------ chart picture
+//
+// Clients of the gateway can draw tiles of MBTiles charts only. For every
+// other kind of chart they get a picture: the host calls the plugin while it
+// draws its chart window, and at that moment what is drawn so far (charts,
+// routes, waypoints, grid; not yet the ship, AIS targets and the controls)
+// is copied, made smaller, and handed to the gateway with the place it
+// shows. Only while a client is connected, and not more often than needed.
+
+bool sync_pi::ChartWanted(const PlugIn_ViewPort* vp, int canvas, int priority) {
+  if (!m_core || !m_gateway_open || !m_gateway_chart) return false;
+  if (canvas != 0 || priority != OVERLAY_LEGACY || !vp || !vp->bValid) return false;
+  if (vp->pix_width <= 0 || vp->pix_height <= 0 || vp->view_scale_ppm <= 0)
+    return false;
+  int64_t now = WallMs();
+  bool moved = vp->clat != m_chart_view.lat || vp->clon != m_chart_view.lon ||
+               vp->view_scale_ppm != m_chart_view.ppm ||
+               vp->rotation != m_chart_view.rot ||
+               vp->pix_width != m_chart_width;
+  // While the chart moves a picture goes out a little more than once a
+  // second; a chart at rest is shown again now and then (tides, layers).
+  if (now - m_chart_sent < (moved ? 700 : 5000)) return false;
+  return sc_gateway_wants(m_core, "chart") != 0;
+}
+
+void sync_pi::SendChart(const PlugIn_ViewPort& vp, wxImage image) {
+  if (!image.IsOk()) return;
+  // A phone has no use for every pixel of a large screen.
+  // On a high-density display the host draws several pixels per point;
+  // one per point is what a client can show at the same scale anyway.
+  wxWindow* canvas = GetOCPNCanvasWindow();
+  double density = canvas ? canvas->GetContentScaleFactor() : 1.0;
+  if (density < 1.0) density = 1.0;
+  int factor = std::max(int(density), (image.GetWidth() + 2399) / 2400);
+  if (factor > 1)
+    image = image.Scale(image.GetWidth() / factor, image.GetHeight() / factor,
+                        wxIMAGE_QUALITY_BILINEAR);
+  if (!wxImage::FindHandler(wxBITMAP_TYPE_JPEG))
+    wxImage::AddHandler(new wxJPEGHandler);
+  image.SetOption(wxIMAGE_OPTION_QUALITY, 70);
+  wxMemoryOutputStream out;
+  if (!image.SaveFile(out, wxBITMAP_TYPE_JPEG)) return;
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture %dx%d, %d bytes", image.GetWidth(),
+                 image.GetHeight(), int(out.GetSize()));
+  std::vector<uint8_t> jpeg(out.GetSize());
+  out.CopyTo(jpeg.data(), jpeg.size());
+  sc_gateway_chart(m_core, vp.clat, vp.clon, vp.view_scale_ppm,
+                   float(vp.rotation), uint32_t(vp.pix_width),
+                   uint32_t(vp.pix_height), float(density), jpeg.data(),
+                   jpeg.size());
+  m_chart_sent = WallMs();
+  m_chart_view.lat = vp.clat;
+  m_chart_view.lon = vp.clon;
+  m_chart_view.ppm = vp.view_scale_ppm;
+  m_chart_view.rot = vp.rotation;
+  m_chart_width = vp.pix_width;
+}
+
+// Where the host does not call for overlays while it draws (seen without
+// OpenGL), the chart window is copied as it stands on the screen: the same
+// picture with the ship, targets and controls on it.
+void sync_pi::GrabChart() {
+  if (WallMs() - m_overlay_seen < 3000 || !m_have_viewport) return;
+  if (!ChartWanted(&m_viewport, 0, OVERLAY_LEGACY) || GetCanvasCount() < 1) return;
+  wxWindow* canvas = GetCanvasByIndex(0);
+  wxSize size = canvas ? canvas->GetClientSize() : wxSize();
+  if (size.x <= 0 || size.y <= 0) return;
+  wxBitmap bitmap(size.x, size.y);
+  wxMemoryDC memory(bitmap);
+  wxClientDC window(canvas);
+  bool copied = memory.Blit(0, 0, size.x, size.y, &window, 0, 0);
+  memory.SelectObject(wxNullBitmap);
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture from the window %dx%d: %s", size.x,
+                 size.y, copied ? "copied" : "not copied");
+  if (copied) SendChart(m_viewport, bitmap.ConvertToImage());
+}
+
+bool sync_pi::RenderOverlayMultiCanvas(wxDC& dc, PlugIn_ViewPort* vp,
+                                       int canvasIndex, int priority) {
+  m_overlay_seen = WallMs();
+  if (m_debug && WallMs() - m_chart_logged > 2000) {
+    m_chart_logged = WallMs();
+    wxLogMessage("sync_pi: overlay call: priority %d, canvas %d, valid %d, %dx%d, wanted %d",
+                 priority, canvasIndex, vp ? int(vp->bValid) : -1, vp ? vp->pix_width : 0,
+                 vp ? vp->pix_height : 0,
+                 m_core ? sc_gateway_wants(m_core, "chart") : -1);
+  }
+  if (!ChartWanted(vp, canvasIndex, priority)) return false;
+  wxBitmap bitmap(vp->pix_width, vp->pix_height);
+  wxMemoryDC memory(bitmap);
+  bool copied = memory.Blit(0, 0, vp->pix_width, vp->pix_height, &dc, 0, 0);
+  memory.SelectObject(wxNullBitmap);
+  if (m_debug)
+    wxLogMessage("sync_pi: chart picture from the device context %dx%d: %s",
+                 vp->pix_width, vp->pix_height, copied ? "copied" : "not copied");
+  if (copied) SendChart(*vp, bitmap.ConvertToImage());
+  return false;  // nothing of ours is drawn
+}
+
+bool sync_pi::RenderGLOverlayMultiCanvas(wxGLContext*, PlugIn_ViewPort* vp,
+                                         int canvasIndex, int priority) {
+  m_overlay_seen = WallMs();
+  if (!ChartWanted(vp, canvasIndex, priority)) return false;
+  GLint box[4] = {0, 0, 0, 0};
+  glGetIntegerv(GL_VIEWPORT, box);
+  int width = box[2], height = box[3];
+  if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return false;
+  // wxImage takes the buffer over and frees it.
+  auto* pixels = static_cast<unsigned char*>(malloc(size_t(width) * height * 3));
+  if (!pixels) return false;
+  GLint alignment = 4;
+  glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(box[0], box[1], width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+  glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+  wxImage image(width, height, pixels);
+  SendChart(*vp, image.Mirror(false));  // OpenGL counts rows from the bottom
+  return false;
+}
+
 // ------------------------------------------------------------------ tunnels
 //
 // A tunnel is a link to nodes that share an instrument bus with this one.
@@ -1184,6 +1331,8 @@ void sync_pi::PumpTunnels() {
 
 void sync_pi::SetCurrentViewPort(PlugIn_ViewPort& vp) {
   if (!vp.bValid || vp.view_scale_ppm <= 0) return;
+  m_viewport = vp;
+  m_have_viewport = true;
   View now;
   now.lat = vp.clat;
   now.lon = vp.clon;

@@ -14,7 +14,8 @@ networks:
   instrument bus they share (a proprietary NMEA 2000 PGN, `$PSYNC`
   sentences);
 - **clients**: a gateway for browsers and phones with a map, the own ship,
-  AIS targets and the shared view.
+  AIS targets and the shared view. Clients see the chart as this OpenCPN
+  draws it, whatever kind of chart it is.
 
 Instances find each other without configuration. Every message goes out over
 all links at once (UDP multicast on the local networks, Zenoh across networks
