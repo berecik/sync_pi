@@ -1,0 +1,18 @@
+# A full participant: keeps the shared state, talks over several transports
+# at once and drops the duplicates that this produces.
+[package]
+name = "sync-node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["zenoh", "udp"]
+zenoh = ["dep:zenoh"]
+udp = ["dep:socket2", "dep:if-addrs"]
+
+[dependencies]
+sync-proto = { path = "../sync-proto" }
+zenoh = { version = "1", optional = true }
+socket2 = { version = "0.5", features = ["all"], optional = true }
+if-addrs = { version = "0.13", optional = true }

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["sync-proto", "sync-node", "sync-ffi", "zgate"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

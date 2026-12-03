@@ -1,0 +1,13 @@
+// router-mesh tuned for failover: short lease, short open timeout, several links per pair.
+{
+  mode: "router",
+  listen: { endpoints: ["tcp/[::]:0"] },
+  scouting: {
+    multicast: { autoconnect: { router: ["router", "peer"] } },
+    gossip: { multihop: true, autoconnect: { router: ["router", "peer"] } },
+  },
+  transport: {
+    unicast: { open_timeout: 2000, accept_timeout: 2000, max_links: 4 },
+    link: { tx: { lease: 2000, keep_alive: 4 } },
+  },
+}
