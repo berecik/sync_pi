@@ -1,0 +1,9 @@
+// Every node a router; routers connect to whatever they discover.
+{
+  mode: "router",
+  listen: { endpoints: ["tcp/[::]:0"] },
+  scouting: {
+    multicast: { autoconnect: { router: ["router", "peer"] } },
+    gossip: { multihop: true, autoconnect: { router: ["router", "peer"] } },
+  },
+}

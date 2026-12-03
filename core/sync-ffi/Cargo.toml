@@ -1,0 +1,14 @@
+# The node behind a C interface, as a static library for the OpenCPN plugin.
+[package]
+name = "sync-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "synccore"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+sync-node = { path = "../sync-node" }
+sync-proto = { path = "../sync-proto" }

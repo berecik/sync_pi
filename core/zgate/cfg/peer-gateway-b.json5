@@ -1,0 +1,8 @@
+// Peer that treats each of its two lab interfaces as a separate south region.
+{
+  mode: "peer",
+  gateway: { south: [
+    { filters: [ { interfaces: ["ab1"] } ] },
+    { filters: [ { interfaces: ["bc0"] } ] },
+  ] },
+}

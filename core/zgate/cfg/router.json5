@@ -1,0 +1,2 @@
+// A router that does not look for other routers (Zenoh default for routers).
+{ mode: "router", listen: { endpoints: ["tcp/[::]:0"] } }

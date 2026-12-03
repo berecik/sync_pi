@@ -1,0 +1,9 @@
+# Wire format shared by every kind of participant, down to small
+# microcontrollers: no operating system, no heap, no dependencies.
+[package]
+name = "sync-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
