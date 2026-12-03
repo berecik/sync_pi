@@ -1,9 +1,0 @@
-// router-mesh restricted to the lab interface ab1 (scouting and listening).
-{
-  mode: "router",
-  listen: { endpoints: ["tcp/0.0.0.0:0#iface=ab1"] },
-  scouting: {
-    multicast: { interface: "ab1", autoconnect: { router: ["router", "peer"] } },
-    gossip: { multihop: true, autoconnect: { router: ["router", "peer"] } },
-  },
-}

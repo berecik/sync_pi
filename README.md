@@ -1,7 +1,7 @@
-# sync_pi
+# Sync: an OpenCPN plugin
 
-OpenCPN plugin that keeps several running OpenCPN instances in step, on one
-boat or across networks:
+Keeps several running OpenCPN instances in step, on one boat or across
+networks:
 
 - **view**: chart centre, zoom and rotation (toolbar toggle "Sync view");
 - **display switches**: grid, AIS, tides, ENC text and the like;
@@ -10,73 +10,109 @@ boat or across networks:
 - **NMEA**: what one instance receives (NMEA 0183, AIS, listed NMEA 2000
   PGNs) is fed into the input of the others, each event once: a virtual bus
   across all nodes;
-- **tunnels**: nodes with no network between them talk through an instrument
-  bus they share (a proprietary NMEA 2000 PGN, `$PSYNC` sentences);
-- **clients**: a gateway for browsers and phones (WebSocket with the node's
-  events, chart tiles from MBTiles files, a small web page); see
-  `docs/GATEWAY.md`.
+- **tunnels**: instances with no network between them talk through an
+  instrument bus they share (a proprietary NMEA 2000 PGN, `$PSYNC`
+  sentences);
+- **clients**: a gateway for browsers and phones with a map, the own ship,
+  AIS targets and the shared view.
 
-Nodes find each other without configuration. Every message goes out over all
-links at once (UDP multicast on the local networks, Zenoh across networks and
-VPNs, the tunnels) and is accepted once, so losing a link costs nothing while
-another one works.
+Instances find each other without configuration. Every message goes out over
+all links at once (UDP multicast on the local networks, Zenoh across networks
+and VPNs, the tunnels) and is accepted once, so losing a link costs nothing
+while another one works.
+
+**Experimental.** It has been run between macOS and Linux hosts and on
+simulated buses, not yet on real NMEA 2000 or serial hardware. It feeds
+navigation data from other instances into OpenCPN: do not rely on it for
+navigation.
+
+## Requirements
+
+OpenCPN 5.12 or later (plugin API 1.20). Using NMEA 2000 data of other
+instances needs OpenCPN 5.14.
+
+Packages exist for macOS (Apple silicon and Intel), the Flatpak OpenCPN on
+x86-64, and Debian 12 / Ubuntu 24.04 on x86-64. Not yet: Windows, Android,
+arm64 Linux (Raspberry Pi).
+
+## Installing
+
+In OpenCPN: Options → Plugins → "Update Plugin Catalog" with the catalog set
+to **Alpha**, then install "Sync" and enable it.
+
+Or download the tarball for your system from the
+[releases](https://github.com/berecik/sync_pi/releases) and use "Import
+plugin..." on the same page.
+
+Install it in every OpenCPN that should take part. On the same network they
+see each other at once; the list is in the plugin's preferences.
+
+## Settings
+
+Options → Plugins → Sync → Preferences. Everything is also a key in
+`[PlugIns/Sync]` of `opencpn.conf`.
+
+- **Sync**: what to follow, and the name this instance shows to the others.
+- **Networks**: which interfaces to use; the Zenoh network name (instances
+  of another name are strangers) and known addresses for links that discovery
+  cannot cross (VPN).
+- **NMEA**: sharing of received data, the NMEA 2000 PGNs to share, and the
+  links through instrument buses.
+- **Clients**: the gateway for browsers and phones.
+
+### What to know before turning things on
+
+- **Position from another instance moves your ship.** Received NMEA data of
+  other instances enters OpenCPN like any other input, as interface
+  `sync-<name>`. Switch off "Use the NMEA data the other nodes receive" where
+  that is not wanted.
+- **OpenCPN forwards what it receives.** Every NMEA 0183 sentence OpenCPN
+  receives, also from this plugin, goes to all its outputs unless their
+  output filters say otherwise. An autopilot on one instance can so get data
+  from another.
+- **Links through an instrument bus are silent by default.** A link
+  transmits only while it hears another instance on the bus, and by default
+  it only answers. On each bus set one instance to "Call other nodes".
+- **Two OpenCPNs wired NMEA 0183 output to input both ways** need an output
+  filter on that connection, or every sentence loops between them. The filter
+  does not stop the link, and the plugin reports such a loop.
+- **The client gateway is off by default and has no TLS.** Steering needs
+  the control token shown in the Clients tab; viewing is open to whoever can
+  reach the port unless a viewing token is set. Keep it to a trusted network
+  or a VPN.
+
+## Building
+
+    git clone --recurse-submodules https://github.com/berecik/sync_pi
+    cmake -S sync_pi -B build && cmake --build build
+
+Needs a Rust toolchain, CMake, wxWidgets 3.2 and git. `cmake --install build`
+puts the plugin where a source-built OpenCPN on this machine finds it (see
+`CMakeLists.txt`); on macOS re-sign the application bundle afterwards. Do not
+replace the plugin while OpenCPN is running.
+
+Tarballs and their catalog entries:
+
+    ci/package.sh darwin-wx32 10 "arm64;x86_64" -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+    ci/flatpak-build.sh                # inside the Flatpak OpenCPN's SDK
+    # Debian: see ci/debian.Dockerfile
+
+`scripts/deploy-remote.sh` builds and installs on another host; where and how
+is read from `deploy.conf` (see `deploy.conf.example`).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `src/` | the OpenCPN side: plugin API (1.18) and the preferences dialog, C++ |
-| `core/sync-proto` | wire format, duplicate detection, tunnel encoding; `no_std`, no heap |
-| `core/sync-node` | the node: transports, shared state, virtual NMEA bus, client gateway; test tool `syncnode` |
-| `core/sync-ffi` | the node behind a C interface (`include/sync_core.h`) |
-| `core/zgate` | lab tool used to examine Zenoh's behaviour |
-| `docs/` | roadmap and per-stage results (in Polish) |
-| `legacy-0.2/` | the C++ network code of version 0.2, kept for reference |
+| `src/` | the OpenCPN side: plugin API and the preferences dialog |
+| `core/` | submodule [opencpn-sync-core](https://github.com/berecik/opencpn-sync-core): protocol, node, C interface (Rust); its tests cover the network behaviour |
+| `client/` | submodule [opencpn-sync-client](https://github.com/berecik/opencpn-sync-client): the web page the gateway serves |
+| `opencpn-api/` | `ocpn_plugin.h` of OpenCPN 5.12, the oldest version supported |
+| `ci/` | packaging |
 
-## Building
-
-Needs a Rust toolchain, CMake, wxWidgets 3.2, RapidJSON and the OpenCPN
-source tree (only `include/ocpn_plugin.h` is used).
-
-    cmake -S . -B build -DOCPN_SRC_DIR=/path/to/OpenCPN
-    cmake --build build
-    cmake --install build
-
-On macOS re-sign the application bundle after installing into it
-(`codesign --force --deep --sign - OpenCPN.app`). Do not replace the plugin
-while OpenCPN is running.
-
-`scripts/deploy-remote.sh` builds and installs on another host; where and
-how is read from `deploy.conf` (see `deploy.conf.example`).
-
-## Tests
-
-    cd core
-    cargo test                                             # protocol, node, tunnels, gateway
-    cargo build -p sync-proto --target thumbv6m-none-eabi  # stays no_std
-    sh sync-ffi/tests/run.sh                               # C interface
-
-## Settings
-
-The preferences dialog covers the common ones; all of them are keys in
-`[PlugIns/Sync]` of `opencpn.conf`. A tunnel transmits on an instrument bus
-only while it hears another node there, and by default it only answers: on
-each bus one node has to be set to "Call other nodes".
-
-The client gateway is off by default. Turned on (tab "Clients"), it serves
-`http://<host>:27690/`; steering needs the control token shown there, and
-there is no TLS, so keep it to a trusted network or a VPN.
-
-OpenCPN forwards every NMEA 0183 sentence it receives to all of its outputs.
-Two instances wired output to input both ways need an output filter on that
-connection, or everything loops; the filter does not stop the tunnel.
-
-## Status
-
-0.6. Tested between macOS (arm64) and Linux (x86-64) hosts and on simulated
-buses; not yet on real NMEA 2000 or serial hardware. See
-`docs/PLAN-rust-zenoh.md` for what is done and what comes next.
+The whole project, with the roadmap, is
+[opencpn-sync](https://github.com/berecik/opencpn-sync).
 
 ## Licence
 
-GPL-2.0-or-later. `legacy-0.2/third_party/mdns.h` is public domain.
+GPL-2.0-or-later. `opencpn-api/ocpn_plugin.h` is part of OpenCPN (GPL-2.0-or-later).
