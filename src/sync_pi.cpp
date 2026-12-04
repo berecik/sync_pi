@@ -976,6 +976,7 @@ void sync_pi::OnTick() {
       WallMs() - m_chart_sent >= 5000 && sc_gateway_wants(m_core, "chart") &&
       GetCanvasCount() > 0) {
     if (m_debug) wxLogMessage("sync_pi: asking the host to draw its chart");
+    if (!m_chart_asked) m_chart_asked = WallMs();
     RequestRefresh(GetCanvasByIndex(0));
   }
   if (m_ticks % (1000 / kTickMs) == 10) GrabChart();
@@ -1402,9 +1403,18 @@ void sync_pi::SendChart(const PlugIn_ViewPort& vp, wxImage image) {
 
 // Where the host does not call for overlays while it draws (seen without
 // OpenGL), the chart window is copied as it stands on the screen: the same
-// picture with the ship, targets and controls on it.
+// picture with the ship, targets and controls on it. Only once the host was
+// asked to draw and did not call: a window that is not on a screen (a remote
+// display nobody looks at) holds no picture worth copying, while the host
+// still draws it when asked.
 void sync_pi::GrabChart() {
-  if (WallMs() - m_overlay_seen < 3000 || !m_have_viewport) return;
+  if (!m_chart_asked || !m_have_viewport) return;
+  if (m_overlay_seen >= m_chart_asked) {  // the host answered
+    m_chart_asked = 0;
+    return;
+  }
+  if (WallMs() - m_chart_asked < 1000) return;
+  m_chart_asked = 0;
   if (!ChartWanted(&m_viewport, 0, OVERLAY_LEGACY) || GetCanvasCount() < 1) return;
   wxWindow* canvas = GetCanvasByIndex(0);
   wxSize size = canvas ? canvas->GetClientSize() : wxSize();

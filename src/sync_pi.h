@@ -204,6 +204,7 @@ private:
   int m_chart_width = 0;
   int64_t m_chart_logged = 0;     // debug: when the overlay call was last logged
   int64_t m_overlay_seen = 0;     // when the host last called for overlays
+  int64_t m_chart_asked = 0;      // when the host was asked to draw, 0: not waiting
   bool m_have_viewport = false;
   PlugIn_ViewPort m_viewport;     // what the host shows now
 
