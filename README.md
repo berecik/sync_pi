@@ -112,7 +112,10 @@ captions along that edge of the chart window, to sit next to the keys.
   the files go to `sync-charts/<group>` in OpenCPN's data directory, are
   looked at again every hour, and their directories are added to OpenCPN's
   chart directories. A directory the other host stops sharing loses its
-  files here but stays in OpenCPN's list; remove it in the options.
+  files here but stays in OpenCPN's list; remove it in the options. Like
+  everything at the gateway the files and the token travel unencrypted and
+  the other host is not proven to be who it says: use it on a trusted
+  network or a VPN.
 
 ## Building
 

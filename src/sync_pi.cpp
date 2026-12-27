@@ -580,32 +580,19 @@ void sync_pi::FetchCharts() {
     sc_chart_copy_state state;
     sc_chart_copy_poll(m_copy, &state);
     if (state.state == SC_COPY_RUNNING) return;
+    // Everything of the copy is taken and the copy closed before OpenCPN
+    // is asked to update its chart database below: that shows a progress
+    // dialog, and timer ticks come in while it does.
+    const bool done = state.state == SC_COPY_DONE;
+    const bool fetched = state.fetched != 0;
+    const wxString copy_folder = Wx(state.folder);
     std::string said;
-    if (state.state == SC_COPY_DONE) {
+    if (done) {
       said = state.fetched
                  ? Utf8(wxString::Format("%u of %u files fetched into %s",
                                          state.fetched, state.files,
                                          Wx(state.folder)))
                  : Utf8(wxString::Format("%u files, up to date", state.files));
-      // The first level of the copy is the other host's chart directories.
-      wxArrayString known = GetChartDBDirArrayString();
-      bool added = false;
-      wxDir folder(Wx(state.folder));
-      wxString name;
-      for (bool more = folder.IsOpened() &&
-                       folder.GetFirst(&name, "", wxDIR_DIRS);
-           more; more = folder.GetNext(&name)) {
-        wxString dir = wxFileName(Wx(state.folder), name).GetFullPath();
-        if (known.Index(dir) != wxNOT_FOUND) continue;
-        known.Add(dir);
-        added = true;
-      }
-      // AddChartDirectory() and ForceChartDBUpdate() only act on an open
-      // options dialog; this one updates the database now, and the
-      // database keeps the directories over a restart. It takes as long as
-      // OpenCPN needs to look through the new charts, and shows its
-      // progress.
-      if (added || state.fetched) UpdateChartDBInplace(known, false, true);
       m_copy_next = now + 3600 * 1000;
     } else {
       said = state.message;
@@ -617,6 +604,24 @@ void sync_pi::FetchCharts() {
     }
     sc_chart_copy_close(m_copy);
     m_copy = nullptr;
+    if (!done) return;
+    // The first level of the copy is the other host's chart directories.
+    wxArrayString known = GetChartDBDirArrayString();
+    bool added = false;
+    wxDir folder(copy_folder);
+    wxString name;
+    for (bool more = folder.IsOpened() && folder.GetFirst(&name, "", wxDIR_DIRS);
+         more; more = folder.GetNext(&name)) {
+      wxString dir = wxFileName(copy_folder, name).GetFullPath();
+      if (known.Index(dir) != wxNOT_FOUND) continue;
+      known.Add(dir);
+      added = true;
+    }
+    // AddChartDirectory() and ForceChartDBUpdate() only act on an open
+    // options dialog; this one updates the database now, and the database
+    // keeps the directories over a restart. It takes as long as OpenCPN
+    // needs to look through the new charts, and shows its progress.
+    if (added || fetched) UpdateChartDBInplace(known, false, true);
     return;
   }
   // Not before OpenCPN has its chart database: it is updated at the end.
