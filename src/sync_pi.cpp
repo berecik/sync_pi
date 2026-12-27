@@ -371,6 +371,8 @@ void sync_pi::LoadConfig() {
   conf->Read("GatewayReadToken", &m_gateway_read_token, "");
   conf->Read("GatewayAnnounce", &m_gateway_announce, true);
   conf->Read("GatewayChart", &m_gateway_chart, true);
+  conf->Read("ShareCharts", &m_share_charts, false);
+  conf->Read("ShareName", &m_share_name, "charts");
   // The two views, as "lat lon scale rotation".
   auto read_view = [conf](const char* key, View* view) {
     wxString text;
@@ -446,6 +448,8 @@ void sync_pi::SaveConfig() {
   conf->Write("GatewayReadToken", m_gateway_read_token);
   conf->Write("GatewayAnnounce", m_gateway_announce);
   conf->Write("GatewayChart", m_gateway_chart);
+  conf->Write("ShareCharts", m_share_charts);
+  conf->Write("ShareName", m_share_name);
   auto write_view = [conf](const char* key, bool have, const View& view) {
     if (have)
       conf->Write(key, wxString::FromCDouble(view.lat, 7) + " " +
@@ -540,7 +544,38 @@ std::string sync_pi::ChartFiles() const {
   return charts;
 }
 
+// The host's chart directories, one path per line: what another host may
+// copy as files. Entries that are single files are left out.
+std::string sync_pi::ChartDirs() const {
+  std::string dirs;
+  for (const wxString& dir : GetChartDBDirArrayString())
+    if (wxDir::Exists(dir)) dirs += Utf8(dir) + "\n";
+  return dirs;
+}
+
+// Tells the gateway which chart directories to give out as files, when
+// that differs from what it was last told.
+void sync_pi::ShareCharts() {
+  if (!m_core || !m_gateway_open) return;
+  std::string name = Utf8(m_share_name);
+  std::string shared = m_share_charts && !name.empty() ? ChartDirs() : "";
+  if (!shared.empty()) shared = name + "\n" + shared;
+  if (shared == m_shared) return;
+  m_shared = shared;
+  if (shared.empty()) {
+    sc_gateway_share(m_core, nullptr, nullptr);
+    wxLogMessage("sync_pi: chart files are not shared");
+  } else {
+    std::string dirs = shared.substr(name.size() + 1);
+    sc_gateway_share(m_core, name.c_str(), dirs.c_str());
+    wxLogMessage("sync_pi: sharing chart files as \"%s\": %d directories",
+                 m_share_name,
+                 int(std::count(dirs.begin(), dirs.end(), '\n')));
+  }
+}
+
 void sync_pi::OpenGateway() {
+  m_shared.clear();
   m_gateway_open = 0;
   if (!m_gateway) return;
   if (m_gateway_token.IsEmpty()) {
@@ -571,6 +606,7 @@ void sync_pi::OpenGateway() {
     wxLogMessage("sync_pi: %s", sc_gateway_status(m_core));
   else
     wxLogMessage("sync_pi: gateway not opened: %s", sc_describe(m_core));
+  ShareCharts();
 }
 
 void sync_pi::CloseCore() {
@@ -809,6 +845,12 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
                          m_gateway_announce);
   auto* chart = check(_("Show the chart as drawn here in the clients"),
                       m_gateway_chart);
+  auto* share_files = check(
+      _("Let other hosts copy the chart files of this OpenCPN"),
+      m_share_charts);
+  auto* share_grid = grid_of();
+  auto* share_name =
+      field(share_grid, _("Name of the shared chart group"), m_share_name);
   // Where to point a browser, one line per address of this host.
   wxString addresses;
   if (m_gateway_open) {
@@ -902,11 +944,16 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   m_gateway_read_token = gateway_read->GetValue().Trim();
   m_gateway_announce = announce->GetValue();
   m_gateway_chart = chart->GetValue();
+  m_share_charts = share_files->GetValue();
+  m_share_name = share_name->GetValue().Trim();
 
   m_have_display = false;
   SetToolbarItemState(m_tool_id, m_sync_view);
   SaveConfig();
-  if (before != links()) OpenCore();
+  if (before != links())
+    OpenCore();
+  else
+    ShareCharts();
 }
 
 // --------------------------------------------------------------------- tick
@@ -953,6 +1000,7 @@ void sync_pi::OnTick() {
       sc_gateway_charts(m_core, charts.c_str());
       wxLogMessage("sync_pi: %s", sc_gateway_status(m_core));
     }
+    ShareCharts();
   }
   if (m_ticks % (60000 / kTickMs) == 0) {
     std::string bus = sc_bus_status(m_core);

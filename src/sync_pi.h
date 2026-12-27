@@ -137,6 +137,8 @@ private:
   void DoAction(const wxString& action);
   void PlaceKeyLabels();
   std::string ChartFiles() const;
+  std::string ChartDirs() const;
+  void ShareCharts();
 
   wxBitmap m_bitmap;
   SyncTimer m_timer;
@@ -199,6 +201,9 @@ private:
   int m_gateway_open = 0;         // port in use, 0: closed
   std::string m_gateway_charts;   // MBTiles files being served
   bool m_gateway_chart = true;    // clients see the chart as drawn here
+  bool m_share_charts = false;    // other hosts may copy the chart files
+  wxString m_share_name;          // the name of the group they see
+  std::string m_shared;           // name and directories last told to the gateway
   int64_t m_chart_sent = 0;       // when the last picture went out
   View m_chart_view;              // ... and of which view
   int m_chart_width = 0;
