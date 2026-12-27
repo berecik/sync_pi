@@ -139,6 +139,8 @@ private:
   std::string ChartFiles() const;
   std::string ChartDirs() const;
   void ShareCharts();
+  wxString ChartsFolder() const;
+  void FetchCharts();
 
   wxBitmap m_bitmap;
   SyncTimer m_timer;
@@ -204,6 +206,11 @@ private:
   bool m_share_charts = false;    // other hosts may copy the chart files
   wxString m_share_name;          // the name of the group they see
   std::string m_shared;           // name and directories last told to the gateway
+  wxString m_fetch_from;          // "address:port/group": charts to keep a copy of
+  wxString m_fetch_token;         // that host's viewing token
+  sc_chart_copy* m_copy = nullptr;  // the copy under way
+  int64_t m_copy_next = 0;        // when to look at the other host again
+  std::string m_copy_said;        // the last outcome logged
   int64_t m_chart_sent = 0;       // when the last picture went out
   View m_chart_view;              // ... and of which view
   int m_chart_width = 0;

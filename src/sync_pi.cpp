@@ -334,6 +334,8 @@ bool sync_pi::DeInit() {
   m_n2k_listeners.clear();
   m_tunnel_listener.reset();
   SaveConfig();
+  sc_chart_copy_close(m_copy);
+  m_copy = nullptr;
   CloseCore();
   return true;
 }
@@ -373,6 +375,8 @@ void sync_pi::LoadConfig() {
   conf->Read("GatewayChart", &m_gateway_chart, true);
   conf->Read("ShareCharts", &m_share_charts, false);
   conf->Read("ShareName", &m_share_name, "charts");
+  conf->Read("FetchCharts", &m_fetch_from, "");
+  conf->Read("FetchToken", &m_fetch_token, "");
   // The two views, as "lat lon scale rotation".
   auto read_view = [conf](const char* key, View* view) {
     wxString text;
@@ -450,6 +454,8 @@ void sync_pi::SaveConfig() {
   conf->Write("GatewayChart", m_gateway_chart);
   conf->Write("ShareCharts", m_share_charts);
   conf->Write("ShareName", m_share_name);
+  conf->Write("FetchCharts", m_fetch_from);
+  conf->Write("FetchToken", m_fetch_token);
   auto write_view = [conf](const char* key, bool have, const View& view) {
     if (have)
       conf->Write(key, wxString::FromCDouble(view.lat, 7) + " " +
@@ -544,13 +550,89 @@ std::string sync_pi::ChartFiles() const {
   return charts;
 }
 
+// Where the copies of other hosts' chart groups are kept.
+wxString sync_pi::ChartsFolder() const {
+  wxFileName folder(StateDir(), "");
+  folder.AppendDir("sync-charts");
+  return folder.GetPath();
+}
+
 // The host's chart directories, one path per line: what another host may
-// copy as files. Entries that are single files are left out.
+// copy as files. Entries that are single files are left out, and so are the
+// copies of other hosts' charts: two hosts that share and fetch would hand
+// them back and forth.
 std::string sync_pi::ChartDirs() const {
   std::string dirs;
+  wxString copies = ChartsFolder() + wxFileName::GetPathSeparator();
   for (const wxString& dir : GetChartDBDirArrayString())
-    if (wxDir::Exists(dir)) dirs += Utf8(dir) + "\n";
+    if (wxDir::Exists(dir) && !dir.StartsWith(copies))
+      dirs += Utf8(dir) + "\n";
   return dirs;
+}
+
+// Keeps a copy of the chart group named in FetchCharts
+// ("address:port/group"): once the chart database is there, then every
+// hour, sooner after a failure. The directories of the copy are added to
+// OpenCPN's chart directories. Called every second.
+void sync_pi::FetchCharts() {
+  const int64_t now = WallMs();
+  if (m_copy) {
+    sc_chart_copy_state state;
+    sc_chart_copy_poll(m_copy, &state);
+    if (state.state == SC_COPY_RUNNING) return;
+    std::string said;
+    if (state.state == SC_COPY_DONE) {
+      said = state.fetched
+                 ? Utf8(wxString::Format("%u of %u files fetched into %s",
+                                         state.fetched, state.files,
+                                         Wx(state.folder)))
+                 : Utf8(wxString::Format("%u files, up to date", state.files));
+      // The first level of the copy is the other host's chart directories.
+      wxArrayString known = GetChartDBDirArrayString();
+      bool added = false;
+      wxDir folder(Wx(state.folder));
+      wxString name;
+      for (bool more = folder.IsOpened() &&
+                       folder.GetFirst(&name, "", wxDIR_DIRS);
+           more; more = folder.GetNext(&name)) {
+        wxString dir = wxFileName(Wx(state.folder), name).GetFullPath();
+        if (known.Index(dir) != wxNOT_FOUND) continue;
+        known.Add(dir);
+        added = true;
+      }
+      // AddChartDirectory() and ForceChartDBUpdate() only act on an open
+      // options dialog; this one updates the database now, and the
+      // database keeps the directories over a restart. It takes as long as
+      // OpenCPN needs to look through the new charts, and shows its
+      // progress.
+      if (added || state.fetched) UpdateChartDBInplace(known, false, true);
+      m_copy_next = now + 3600 * 1000;
+    } else {
+      said = state.message;
+      m_copy_next = now + 60 * 1000;
+    }
+    if (said != m_copy_said) {
+      m_copy_said = said;
+      wxLogMessage("sync_pi: charts from %s: %s", m_fetch_from, Wx(said));
+    }
+    sc_chart_copy_close(m_copy);
+    m_copy = nullptr;
+    return;
+  }
+  // Not before OpenCPN has its chart database: it is updated at the end.
+  if (m_fetch_from.IsEmpty() || now < m_copy_next ||
+      m_ticks < 60000 / kTickMs)
+    return;
+  wxString group;
+  wxString host = m_fetch_from.BeforeFirst('/', &group);
+  wxFileName::Mkdir(ChartsFolder(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
+  m_copy = sc_chart_copy_start(Utf8(host).c_str(), Utf8(m_fetch_token).c_str(),
+                               Utf8(group).c_str(), Utf8(ChartsFolder()).c_str());
+  if (!m_copy) {
+    m_copy_next = now + 3600 * 1000;
+    wxLogMessage("sync_pi: FetchCharts is not \"address:port/group\": %s",
+                 m_fetch_from);
+  }
 }
 
 // Tells the gateway which chart directories to give out as files, when
@@ -851,6 +933,11 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   auto* share_grid = grid_of();
   auto* share_name =
       field(share_grid, _("Name of the shared chart group"), m_share_name);
+  auto* fetch_from = field(
+      share_grid, _("Keep a copy of the charts of (address:port/group)"),
+      m_fetch_from);
+  auto* fetch_token =
+      field(share_grid, _("Viewing token of that host"), m_fetch_token);
   // Where to point a browser, one line per address of this host.
   wxString addresses;
   if (m_gateway_open) {
@@ -946,6 +1033,13 @@ void sync_pi::ShowPreferencesDialog(wxWindow* parent) {
   m_gateway_chart = chart->GetValue();
   m_share_charts = share_files->GetValue();
   m_share_name = share_name->GetValue().Trim();
+  if (m_fetch_from != fetch_from->GetValue().Trim() ||
+      m_fetch_token != fetch_token->GetValue().Trim()) {
+    m_fetch_from = fetch_from->GetValue().Trim();
+    m_fetch_token = fetch_token->GetValue().Trim();
+    m_copy_next = 0;
+    m_copy_said.clear();
+  }
 
   m_have_display = false;
   SetToolbarItemState(m_tool_id, m_sync_view);
@@ -991,6 +1085,7 @@ void sync_pi::OnTick() {
     }
   }
   PumpTunnels();
+  if (m_ticks % (1000 / kTickMs) == 0) FetchCharts();
   // The host's chart list changes while it runs (and is not there yet when
   // the plugin starts with a fresh chart database).
   if (m_gateway_open && m_ticks % (30000 / kTickMs) == 100) {

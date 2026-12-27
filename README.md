@@ -71,8 +71,9 @@ Options → Plugins → Sync → Preferences. Everything is also a key in
   cannot cross (VPN).
 - **NMEA**: sharing of received data, the NMEA 2000 PGNs to share, and the
   links through instrument buses.
-- **Clients**: the gateway for browsers and phones, and whether other hosts
-  may copy the chart files of this OpenCPN (off by default).
+- **Clients**: the gateway for browsers and phones, whether other hosts may
+  copy the chart files of this OpenCPN (off by default), and the host whose
+  charts this OpenCPN keeps a copy of.
 
 ### Keys of a control panel
 
@@ -105,9 +106,13 @@ captions along that edge of the chart window, to sit next to the keys.
   or a VPN.
 - **Sharing chart files gives out every chart directory of this OpenCPN**
   to whoever may view at the gateway (`ShareCharts`, group name `ShareName`).
-  It is the sending side only: a daemon (`[[charts]]` in its configuration)
-  keeps a copy; the plugin does not fetch another host's charts yet. Share
-  only charts whose licence allows a copy on another device.
+  Share only charts whose licence allows a copy on another device.
+- **Keeping a copy of another host's charts** (`FetchCharts`, as
+  `address:port/group`, with `FetchToken` if that host has a viewing token):
+  the files go to `sync-charts/<group>` in OpenCPN's data directory, are
+  looked at again every hour, and their directories are added to OpenCPN's
+  chart directories. A directory the other host stops sharing loses its
+  files here but stays in OpenCPN's list; remove it in the options.
 
 ## Building
 
